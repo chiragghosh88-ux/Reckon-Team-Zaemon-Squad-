@@ -168,10 +168,11 @@ GOLDEN_BENCHMARK: list[dict[str, Any]] = [
         "must_contain": ["2,000", "no carry-forward"],
     },
     {
-        "query": "For 3 nights in Bengaluru hotel plus daily meals, what is the total and who approves?",
+        "query": "For 3 nights in Bengaluru hotel plus 3 days of meals, what is the total and who approves?",
         "expected_topic": "Domestic Travel & Stay",
         "must_contain": ["23,100", "finance"],
-        "expect_model": STRONG_MODEL,
+        "must_exclude": ["manager"],
+        "expect_model": "policy_calculator",
     },
 ]
 
@@ -216,7 +217,13 @@ class ReckonEvalTests(unittest.TestCase):
         self.assertEqual(model, STRONG_MODEL, msg=f"Expected STRONG_MODEL, got {model} ({reason})")
         self.assertEqual(top_k, 4)
 
-        res = answer_query(complex_q, session_id="router_test", db_path=self.db_path, client=self.client)
+        # The router still classifies this as complex, but a missing fact takes precedence.
+        incomplete = answer_query(complex_q, session_id="router_test", db_path=self.db_path, client=self.client)
+        self.assertEqual(incomplete["session_state"]["pending_slot"], "meal_days")
+        self.assertEqual(incomplete["model_used"], "clarification")
+        self.assertNotIn("23,100", incomplete["answer"])
+        res = answer_query("Compare the learning and broadband policies.", session_id="router_test",
+                           db_path=self.db_path, client=self.client)
         self.assertEqual(res["model_used"], STRONG_MODEL)
         self.assertEqual(res["routed_model"], STRONG_MODEL)
 
@@ -356,8 +363,14 @@ def run_benchmark(live: bool = False) -> dict[str, Any]:
                 cited_topics = [s["topic"] for s in res["sources"]]
                 passed = (
                     all(term in ans_lower for term in case["must_contain"])
+                    and not any(term in ans_lower for term in case.get("must_exclude", ()))
                     and case["expected_topic"] in cited_topics
                 )
+                if mode == "optimized":
+                    if "expect_model" in case:
+                        passed = passed and res["model_used"] == case["expect_model"]
+                    if "expect_cache_hit" in case:
+                        passed = passed and res["cache_hit"] == case["expect_cache_hit"]
                 results[mode].append(
                     {
                         "query": case["query"],

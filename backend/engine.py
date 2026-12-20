@@ -1,10 +1,11 @@
-"""RECKON query engine: session state, topic-gated numeric-guarded cache, routing, and 8-stage FinOps ledger."""
+"""RECKON query engine with persistent conversation state and policy-based calculations."""
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import math
 import random
@@ -137,8 +138,14 @@ def init_engine_tables(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS session_state (
             session_id TEXT PRIMARY KEY,
             active_topic TEXT,
+            intent TEXT,
             city_tier TEXT,
+            city TEXT,
+            nights INTEGER,
+            meal_days INTEGER,
             amount REAL,
+            pending_slot TEXT,
+            policy_version TEXT,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """
@@ -150,6 +157,7 @@ def init_engine_tables(conn: sqlite3.Connection) -> None:
             active_topic TEXT NOT NULL DEFAULT '',
             query_text TEXT NOT NULL,
             query_embedding BLOB NOT NULL,
+            signature TEXT,
             answer TEXT NOT NULL,
             policy_hashes_json TEXT NOT NULL,
             sources_json TEXT NOT NULL,
@@ -198,6 +206,8 @@ def init_engine_tables(conn: sqlite3.Connection) -> None:
         """
     )
     conn.commit()
+    _migrate_state(conn)
+    conn.execute("CREATE INDEX IF NOT EXISTS cache_context ON semantic_cache(active_topic, signature)")
 
 
 def _estimate_tokens(text: str) -> int:
@@ -340,35 +350,39 @@ def _generate_with_retry_and_fallback(
     raise last_exc
 
 
-def _extract_city_tier(query: str) -> str | None:
-    lower = query.lower()
-    if any(city in lower for city in METRO_CITIES) or "metro" in lower:
-        return "Metro"
-    if re.search(r"\btier[-\s]?2\b", lower) or any(city in lower for city in TIER2_CITIES):
-        return "Tier-2"
-    return None
+_STATE_COLUMNS = {
+    "active_topic": "TEXT", "intent": "TEXT", "city_tier": "TEXT", "city": "TEXT",
+    "nights": "INTEGER", "meal_days": "INTEGER", "amount": "REAL",
+    "pending_slot": "TEXT", "policy_version": "TEXT",
+}
+_TRAVEL = "Domestic Travel & Stay"
+_APPROVALS = "Approvals & Payout"
+_TRAVEL_INTENTS = {"hotel_limit", "hotel_total", "meal_limit", "calculate_trip_limit"}
+_QUESTIONS = {
+    "city_tier": "Which city are you travelling to? You can also say Metro or Tier-2.",
+    "nights": "How many nights will you stay at the hotel?",
+    "meal_days": "How many days of eligible meals should I include? Say 0 for no meals.",
+    "amount": "What is the claim amount in rupees?",
+}
 
 
-def _extract_amount(query: str) -> float | None:
-    currency_match = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d+)?)", query, re.IGNORECASE)
-    if currency_match:
-        return float(currency_match.group(1).replace(",", ""))
-    cleaned = re.sub(r"\btier[-\s]?2\b", " ", query, flags=re.IGNORECASE)
-    for match in re.finditer(r"\b([\d,]+(?:\.\d+)?)\b", cleaned):
-        value = float(match.group(1).replace(",", ""))
-        if value >= 100:
-            return value
-    return None
+def _migrate_state(conn: sqlite3.Connection) -> None:
+    """Add nullable columns without losing existing sessions or trusting old cache entries."""
+    tables = {"session_state": _STATE_COLUMNS, "semantic_cache": {"signature": "TEXT"}}
 
+    def missing():
+        for table, columns in tables.items():
+            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in existing:
+                    yield table, name, kind
 
-def _extract_cache_signature(query: str) -> tuple[tuple[str, ...], str | None, tuple[str, ...]]:
-    """Extract normalized numbers, city_tier, and negation cues to guard against false cache hits."""
-    normalized = re.sub(r"(?<=\d),(?=\d)", "", query.lower())
-    numbers = tuple(sorted(re.findall(r"\d+(?:\.\d+)?", normalized)))
-    city_tier = _extract_city_tier(query)
-    words = re.findall(r"[a-z']+", normalized)
-    negations = tuple(sorted({w for w in words if w in _NEGATION_WORDS}))
-    return numbers, city_tier, negations
+    if next(missing(), None) is not None:
+        # Another worker can finish the migration between the first check and this lock.
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for table, name, kind in missing():
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 _DB_WRITE_LOCK = threading.Lock()
@@ -380,59 +394,330 @@ def _ensure_tables(db_path: Path) -> None:
 
 
 def _read_session_state(conn: sqlite3.Connection, session_id: str) -> dict[str, Any]:
-    row = conn.execute(
-        "SELECT active_topic, city_tier, amount FROM session_state WHERE session_id = ?",
-        (session_id,),
-    ).fetchone()
-    if not row:
-        return {"active_topic": None, "city_tier": None, "amount": None}
-    return {
-        "active_topic": row["active_topic"],
-        "city_tier": row["city_tier"],
-        "amount": row["amount"],
-    }
+    row = conn.execute("SELECT * FROM session_state WHERE session_id = ?", (session_id,)).fetchone()
+    values = dict(row) if row else {}
+    return {key: values.get(key) for key in _STATE_COLUMNS}
 
 
 def get_session_state(session_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
-    """Load compact JSON slot state for a session."""
-    if not db_path.exists():
-        return {"active_topic": None, "city_tier": None, "amount": None}
-    with contextlib.closing(get_connection(db_path)) as conn:
-        has_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_state'"
-        ).fetchone()
-        if not has_table:
-            return {"active_topic": None, "city_tier": None, "amount": None}
-        return _read_session_state(conn, session_id)
+    """Read new and legacy sessions without creating a database on a read."""
+    if db_path.exists():
+        with contextlib.closing(get_connection(db_path)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_state'").fetchone():
+                return _read_session_state(conn, session_id)
+    return dict.fromkeys(_STATE_COLUMNS)
 
 
-def _save_session_state(
-    conn: sqlite3.Connection, session_id: str, state: dict[str, Any]
-) -> None:
+def _save_session_state(conn: sqlite3.Connection, session_id: str, state: dict[str, Any]) -> None:
+    columns = ", ".join(_STATE_COLUMNS)
+    parameters = ", ".join(f":{key}" for key in _STATE_COLUMNS)
+    assignments = ", ".join(f"{key}=excluded.{key}" for key in _STATE_COLUMNS)
     conn.execute(
-        """
-        INSERT INTO session_state (session_id, active_topic, city_tier, amount, updated_at)
-        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(session_id) DO UPDATE SET
-            active_topic = excluded.active_topic,
-            city_tier = excluded.city_tier,
-            amount = excluded.amount,
-            updated_at = CURRENT_TIMESTAMP
-        """,
-        (session_id, state.get("active_topic"), state.get("city_tier"), state.get("amount")),
+        f"""INSERT INTO session_state (session_id, {columns})
+            VALUES (:session_id, {parameters})
+            ON CONFLICT(session_id) DO UPDATE SET {assignments}, updated_at=CURRENT_TIMESTAMP""",
+        {"session_id": session_id, **{key: state.get(key) for key in _STATE_COLUMNS}},
     )
 
 
-def _update_slot_state(
-    prev_state: dict[str, Any], query: str, resolved_topic: str | None
-) -> dict[str, Any]:
-    new_city_tier = _extract_city_tier(query)
-    new_amount = _extract_amount(query)
-    return {
-        "active_topic": resolved_topic or prev_state.get("active_topic"),
-        "city_tier": new_city_tier if new_city_tier is not None else prev_state.get("city_tier"),
-        "amount": new_amount if new_amount is not None else prev_state.get("amount"),
+def _policy_version(hashes: dict[str, str]) -> str:
+    snapshot = json.dumps(hashes, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(snapshot.encode()).hexdigest()
+
+
+def _extract_cache_signature(query: str, state: dict[str, Any]) -> str:
+    """Persist the resolved context at insertion time. A bare follow-up cannot reconstruct it."""
+    normalized = re.sub(r"(?<=\d),(?=\d)", "", query.lower())
+    words = set(re.findall(r"[a-z']+", normalized))
+    fields = {key: state.get(key) for key in _STATE_COLUMNS}
+    if fields["amount"] is not None:
+        # SQLite returns REAL, while a newly calculated whole-rupee sum is an int.
+        fields["amount"] = str(fields["amount"]).removesuffix(".0")
+    return json.dumps({
+        "state": fields,
+        "numbers": re.findall(r"\d+(?:\.\d+)?", normalized),
+        "negations": sorted(words & _NEGATION_WORDS),
+    }, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+_NUMBERS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+).split()
+_COUNT = r"(?:\d{1,4}|" + "|".join(_NUMBERS) + r")"
+_TIER2 = r"\btier[\s‐‑–-]?(?:2|two|ii)\b"
+_CITIES = {city: "Metro" for city in METRO_CITIES} | {city: "Tier-2" for city in TIER2_CITIES}
+_CITY_PATTERN = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(_CITIES, key=len, reverse=True))) + r")\b")
+_MONEY = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*(?:\.\d{1,2})?)(?!\d|\.\d)")
+_PLAIN_AMOUNT = re.compile(r"(?<![\w.-])\d[\d,]*(?:\.\d{1,2})?(?!\w|\.\d)")
+
+
+def _location(text: str) -> tuple[str | None, str | None]:
+    text = re.sub(r"\bnot\s+(?:metro|tier[\s-]?2)\b", "", text)
+    match = _CITY_PATTERN.search(text)
+    city = match.group() if match else None
+    if re.search(_TIER2, text):
+        tier = "Tier-2"
+    elif re.search(r"\bmetro\b(?!\s+pass)", text):
+        tier = "Metro"
+    else:
+        tier = _CITIES.get(city)
+    if not city or _CITIES[city] != tier:
+        return None, tier
+    return {"bangalore": "Bengaluru", "ncr": "NCR"}.get(city, city.title()), tier
+
+
+def _extract_amount(text: str, *, allow_small: bool = False) -> float | None:
+    money = _MONEY.search(text)
+    if money:
+        token = money[1]
+    else:
+        cleaned = re.sub(r"\b\d+\s+(?:(?:hotel|meal) )?(?:days?|nights?)\b", "", text)
+        token = _PLAIN_AMOUNT.search(re.sub(_TIER2, "", cleaned))
+        if not token:
+            return None
+        token = token.group()
+    clean = token.replace(",", "")
+    if len(clean) > 15:
+        return None
+    value = float(clean)
+    return value if money or allow_small or value >= 100 else None
+
+
+def _count(text: str, suffix: str = "") -> int | None:
+    pattern = rf"(?<![\w.₹-])({_COUNT})(?:\s+|-){suffix}\b" if suffix else rf"({_COUNT})"
+    match = re.search(pattern, text) if suffix else re.fullmatch(pattern, text.strip(" .!?"))
+    if not match:
+        return None
+    return int(match[1]) if match[1].isdigit() else _NUMBERS.index(match[1])
+
+
+def _required_slot(state: dict[str, Any]) -> str | None:
+    required = {
+        "hotel_limit": ("city_tier",),
+        "hotel_total": ("city_tier", "nights"),
+        "calculate_trip_limit": ("city_tier", "nights", "meal_days"),
+        "claim_approval": ("amount",),
+        "commute_bill": ("amount",),
+        "learning_vp": ("amount",),
     }
+    return next((k for k in required.get(state["intent"], ()) if state[k] is None), None)
+
+
+def _resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, Any]:
+    """Use explicit intent first, then merge a reply only into its current thread."""
+    text = query.casefold()
+    if re.search(r"\b(?:new (?:trip|(?:travel )?claim|question)|separate question|start over|forget (?:that|the trip))\b", text):
+        prev = {}
+    old = prev.get("intent")
+    pending = prev.get("pending_slot")
+    city, tier = _location(text)
+    nights = _count(text, r"(?:hotel )?nights?")
+    days = _count(text, r"(?:(?:eligible )?meal )?days?")
+    if re.search(r"\b(?:no|without) meals?\b", text):
+        days = 0
+    if pending == "nights" and nights is None:
+        nights = _count(text)
+    if pending == "meal_days" and days is None:
+        days = _count(text)
+    hotel = bool(re.search(r"\b(?:hotels?|lodging|stay|nightly|nights?|accommodation)\b", text))
+    meals = bool(re.search(r"\b(?:meals?|food)\b", text))
+    total = bool(re.search(r"\b(?:total|combined|budget|calculate|altogether|entire|whole)\b", text))
+    approval = bool(re.search(r"\b(?:approv(?:e|es|al|er)|signs? off|reviews?)\b", text))
+    amount = _extract_amount(text, allow_small=approval or pending == "amount" or old in {
+        "claim_approval", "commute_bill", "learning_vp"
+    })
+    state = dict.fromkeys(_STATE_COLUMNS)
+    state.update(policy_version=version, amount=amount)
+
+    # A new subject cancels a pending question. Keep distinct intents even within one section.
+    for pattern, topic, intent in (
+        (r"broadband|internet|wi-?fi", "Remote & Home Desk", "broadband"),
+        (r"desk|chair|ergonomic|monitor", "Remote & Home Desk", "desk"),
+        (r"course|learning|upskill\w*|exam|certification|vp", "Upskilling & Exams", "learning"),
+        (r"commut\w*|transit|metro pass", "Local Transit & Fitness", "commute"),
+        (r"fitness|wellness|gym", "Local Transit & Fitness", "fitness"),
+        (r"payout|settlement|payroll|sla", _APPROVALS, "payout"),
+    ):
+        if re.search(rf"\b(?:{pattern})\b", text):
+            if intent == "commute" and "bill" in text and amount is not None and "single" in text:
+                intent = "commute_bill"
+            if intent == "learning" and "vp" in text and amount is not None:
+                intent = "learning_vp"
+            state.update(active_topic=topic, intent=intent)
+            return state
+
+    if old in {"commute_bill", "learning_vp"} and amount is not None and not (hotel or meals or approval):
+        state.update(active_topic=prev["active_topic"], intent=old)
+        return state
+    travel = old in _TRAVEL_INTENTS or (old is None and prev.get("active_topic") == _TRAVEL)
+    correction = bool(re.search(r"\b(?:actually|instead|change|make|meant|sorry|what about|what if)\b", text))
+    trip = bool(re.search(r"\btrip\b", text)) and (total or "how much" in text)
+    followup = bool(re.search(r"\b(?:that|it|this|those|what about|and|what if)\b", text))
+    if approval and not (hotel or meals or nights is not None or trip or (travel and total)):
+        if amount is None and travel and prev.get("amount") is not None:
+            # Keep the trip editable after "Who approves it?".
+            state.update(prev, policy_version=version)
+        elif not re.search(r"\b(?:bands|tiers|rules|thresholds|levels|process|compare)\b", text):
+            state.update(active_topic=_APPROVALS, intent="claim_approval")
+    elif old == "claim_approval" and (amount is not None or pending) and not (hotel or meals or tier):
+        state.update(active_topic=_APPROVALS, intent=old)
+    elif re.search(r"\b(?:gst|tax(?:es)?|receipt\w*|international|alcohol|refund|installation|documents?|documentation)\b", text):
+        if travel and followup:
+            state.update(prev, pending_slot=None, policy_version=version)
+        state.update(intent="policy_question")
+        if hotel or meals:
+            state.update(active_topic=_TRAVEL, nights=nights, meal_days=days)
+        if tier:
+            state.update(city=city, city_tier=tier)
+    elif (hotel or tier or pending == "city_tier") and (
+        re.search(r"\b(?:compare|versus|vs|both tiers|show both)\b", text)
+        or (re.search(_TIER2, text) and "metro" in text and "not" not in text)
+    ):
+        state.update(active_topic=_TRAVEL, intent="compare_tiers")
+    elif _MONEY.search(text) and (hotel or meals or travel):
+        # Explicit expenses are not the same thing as a maximum allowance.
+        state.update(intent="expense_question", active_topic=_TRAVEL, city=city if tier else prev.get("city"),
+                     city_tier=tier or prev.get("city_tier"), nights=nights, meal_days=days)
+    elif (hotel or meals or nights is not None or trip
+          or (travel and (tier or pending or days is not None or total or correction))):
+        if travel:
+            state.update(prev, amount=None, policy_version=version)
+        if tier:
+            state.update(city=city, city_tier=tier)
+        elif travel and re.search(r"\b(?:destination|city|hotel in|stay in|travelling to)\b", text):
+            # Never price an unrecognized new destination with the previous city's rate.
+            state.update(city=None, city_tier=None)
+        if nights is not None:
+            state["nights"] = nights or None
+        if days is not None:
+            state["meal_days"] = days
+        if (trip and not hotel) or (meals and (hotel or nights is not None)) or (
+            days is not None and (hotel or state["nights"] is not None)
+        ):
+            intent = "calculate_trip_limit"
+        elif hotel and re.search(r"\b(?:per night|nightly|hotel limit|hotel cap)\b", text) and nights is None:
+            intent = "hotel_limit"
+            state.update(nights=None, meal_days=None)
+        elif old == "calculate_trip_limit" and (pending or correction or tier or nights is not None or days is not None or total):
+            intent = old
+        elif meals or days is not None:
+            intent = "meal_limit"
+            if days is None:
+                state["meal_days"] = None
+        elif hotel or nights is not None:
+            intent = "hotel_total" if nights is not None or total or "for my stay" in text else "hotel_limit"
+            if intent == "hotel_limit":
+                state.update(nights=None, meal_days=None)
+        else:
+            intent = old or "hotel_limit"
+        state.update(active_topic=_TRAVEL, intent=intent)
+    elif amount is not None and old in {"commute", "learning", "desk", "broadband", "fitness"}:
+        state.update(active_topic=prev["active_topic"], intent=old)
+    elif followup and old and not travel:
+        state.update(prev, pending_slot=None, policy_version=version, intent="policy_question")
+    else:
+        state.update(intent="policy_question", city=city, city_tier=tier)
+    state["pending_slot"] = _required_slot(state)
+    return state
+
+
+def _section(conn: sqlite3.Connection, topic: str) -> dict[str, Any]:
+    # Exact section retrieval is sufficient for a known rule, even on a city-only reply.
+    rows = conn.execute(
+        "SELECT section_id, topic, content FROM chunks WHERE topic = ?", (topic,)
+    ).fetchall()
+    if len(rows) != 1:
+        raise ValueError(f"Missing or ambiguous policy section: {topic}")
+    return {**dict(rows[0]), "score": 1.0}
+
+
+def _rule_value(section: dict[str, Any], pattern: str) -> int:
+    """Read a unique whole-rupee limit from the indexed policy, with no guessed defaults."""
+    matches = re.findall(pattern, section["content"], re.I)
+    if len(matches) != 1:
+        raise ValueError("Cannot verify the current policy rule")
+    return int(matches[0].replace(",", ""))
+
+
+def _approval_level(amount: float, section: dict[str, Any]) -> str:
+    low = _rule_value(section, r"below ₹([\d,]+) auto-approved")
+    high = _rule_value(section, r"above ₹([\d,]+) Finance approval")
+    if low > high or not re.search(
+        rf"₹{low} to ₹{high} Manager approval", section["content"].replace(",", ""), re.I
+    ):
+        raise ValueError("Inconsistent approval bands")
+    if amount < low:
+        return "Automatic approval"
+    return "Manager approval" if amount <= high else "Finance approval"
+
+
+def _calculate_trip(
+    nights: int, meal_days: int, nightly_cap: int, daily_cap: int, approvals: dict[str, Any]
+) -> tuple[int, int, int, str]:
+    """Phase 1 calculation. Nights and eligible meal days are independent quantities."""
+    hotel = nights * nightly_cap
+    meals = meal_days * daily_cap
+    total = hotel + meals
+    return hotel, meals, total, _approval_level(total, approvals)
+
+
+def _local_answer(
+    conn: sqlite3.Connection, state: dict[str, Any]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Render a single decision from the current indexed policy and update the total."""
+    intent = state["intent"]
+    if intent in {"commute_bill", "learning_vp"}:
+        section = _section(conn, state["active_topic"])
+        if intent == "commute_bill":
+            minimum = _rule_value(section, r"single bill above ₹([\d,]+)\)")
+            result = "meets" if state["amount"] > minimum else "does not meet"
+            return f"Your bill {result} the single-bill requirement of more than ₹{minimum:,}.", [section]
+        threshold = _rule_value(section, r"VP approval required above ₹([\d,]+)\.")
+        result = "required" if state["amount"] > threshold else "not required"
+        return f"VP approval is {result}. The threshold is above ₹{threshold:,}.", [section]
+    if intent == "claim_approval":
+        approvals = _section(conn, _APPROVALS)
+        amount = state["amount"]
+        label = f"{amount:,.2f}".removesuffix(".00")
+        return f"**{_approval_level(amount, approvals)} applies to ₹{label}.**", [approvals]
+
+    travel = _section(conn, _TRAVEL)
+    tier = state["city_tier"]
+    if intent == "meal_limit":
+        daily = _rule_value(travel, r"daily meals ₹([\d,]+)/day")
+        days = state["meal_days"]
+        extra = " Alcohol is excluded." if "alcohol strictly excluded" in travel["content"].lower() else ""
+        if days is None:
+            return f"**Eligible meals are capped at ₹{daily:,}/day.**{extra}", [travel]
+        state["amount"] = days * daily
+        unit = "day" if days == 1 else "days"
+        return f"**Meal limit for {days} {unit} is ₹{state['amount']:,}.**{extra}", [travel]
+
+    rates = {
+        "Metro": r"Metro cities [^;]*?hotel cap ₹([\d,]+)/night",
+        "Tier-2": r"Tier-2 cities ₹([\d,]+)/night",
+    }
+    if intent == "compare_tiers":
+        metro, tier2 = (_rule_value(travel, p) for p in rates.values())
+        return f"**Nightly hotel caps**\n- Metro ₹{metro:,}\n- Tier-2 ₹{tier2:,}", [travel]
+    nightly = _rule_value(travel, rates[tier])
+    if intent == "hotel_limit":
+        return f"**Your {tier} hotel limit is ₹{nightly:,} per night.**", [travel]
+
+    nights = state["nights"]
+    days = state["meal_days"] if intent == "calculate_trip_limit" else 0
+    daily = _rule_value(travel, r"daily meals ₹([\d,]+)/day") if days else 0
+    approvals = _section(conn, _APPROVALS)
+    hotel, meals, total, approval = _calculate_trip(nights, days, nightly, daily, approvals)
+    state["amount"] = total
+    answer = (
+        f"**Maximum claim ₹{total:,}. {approval} applies at this amount.**\n"
+        f"- {tier} hotel — {nights} × ₹{nightly:,} = ₹{hotel:,}"
+    )
+    if days:
+        answer += f"\n- Eligible meals — {days} × ₹{daily:,} = ₹{meals:,}"
+    return answer, [travel, approvals]
 
 
 def classify_query_complexity(query: str) -> tuple[str, int, str]:
@@ -488,8 +773,9 @@ def _lookup_semantic_cache(
     conn: sqlite3.Connection,
     gate_topic: str,
     query_text: str,
-    query_vec: np.ndarray,
+    query_vec: np.ndarray | None,
     current_hashes: dict[str, str],
+    signature: str,
 ) -> tuple[dict[str, Any] | None, list[int]]:
     """Filter cache by active_topic, cosine >= threshold, numeric/negation guard, and SHA-256 validity."""
     rows = conn.execute(
@@ -497,26 +783,27 @@ def _lookup_semantic_cache(
         SELECT id, active_topic, query_text, query_embedding, answer,
                policy_hashes_json, sources_json, model_used
         FROM semantic_cache
-        WHERE active_topic = ?
+        WHERE active_topic = ? AND signature = ?
         """,
-        (gate_topic,),
+        (gate_topic, signature),
     ).fetchall()
 
-    incoming_sig = _extract_cache_signature(query_text)
     best_match: dict[str, Any] | None = None
     best_sim = -1.0
     stale_ids: list[int] = []
 
     for row in rows:
-        cached_vec = np.frombuffer(row["query_embedding"], dtype=np.float32)
-        if cached_vec.shape != query_vec.shape:
-            continue
-        sim = float(np.dot(cached_vec, query_vec))
-        if sim < CACHE_SIMILARITY_THRESHOLD:
-            continue
-
-        if _extract_cache_signature(row["query_text"]) != incoming_sig:
-            continue
+        if query_vec is None:
+            if row["query_embedding"] or row["query_text"] != query_text:
+                continue
+            sim = 1.0
+        else:
+            cached_vec = np.frombuffer(row["query_embedding"], dtype=np.float32)
+            if cached_vec.shape != query_vec.shape:
+                continue
+            sim = float(np.dot(cached_vec, query_vec))
+            if sim < CACHE_SIMILARITY_THRESHOLD:
+                continue
 
         expected_hashes: dict[str, str] = json.loads(row["policy_hashes_json"])
         if not expected_hashes or any(
@@ -648,6 +935,8 @@ def _build_optimized_prompt(
         "Quote exact INR caps, approval tiers, and exclusions; if unsupported, state that briefly.\n"
         f"{_HR_FORMAT_RULES}"
     )
+    # Only send the model the information needed to interpret this turn.
+    state = {key: value for key, value in state.items() if value is not None and key != "policy_version"}
     policy_block = "\n".join(
         f"- {c['topic']}: {_prune_chunk_for_optimized(c['content'])}" for c in chunks
     )
@@ -748,6 +1037,26 @@ def _record_cost_ledger(
     )
 
 
+def _embed_query(
+    clean_query: str, client: genai.Client | None, secondary_client: genai.Client | None
+) -> tuple[genai.Client, genai.Client | None, np.ndarray, int]:
+    if client is None:
+        client = get_genai_client()
+        if secondary_client is None:
+            secondary_client = get_secondary_genai_client()
+
+    embed_tokens = _estimate_tokens(clean_query)
+    try:
+        query_vec = embed_text(client, clean_query)
+    except Exception as exc:
+        if _is_quota_429_error(exc) and secondary_client is not None:
+            query_vec = embed_text(secondary_client, clean_query)
+        else:
+            raise
+
+    return client, secondary_client, query_vec, embed_tokens
+
+
 def answer_query(
     query: str,
     session_id: str = "default",
@@ -765,24 +1074,11 @@ def answer_query(
     if mode not in ("optimized", "baseline"):
         raise ValueError("mode must be 'optimized' or 'baseline'.")
 
-    if client is None:
-        client = get_genai_client()
-        if secondary_client is None:
-            secondary_client = get_secondary_genai_client()
-
-    embed_tokens = _estimate_tokens(clean_query)
-    try:
-        query_vec = embed_text(client, clean_query)
-    except Exception as exc:
-        if _is_quota_429_error(exc) and secondary_client is not None:
-            query_vec = embed_text(secondary_client, clean_query)
-        else:
-            raise
-
     _ensure_tables(db_path)
 
     with contextlib.closing(get_connection(db_path)) as conn:
         current_hashes = _load_current_policy_hashes(conn)
+        version = _policy_version(current_hashes)
         prev_state = _read_session_state(conn, session_id)
         history_rows = conn.execute(
             "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id ASC",
@@ -791,6 +1087,9 @@ def answer_query(
         prior_history = [(r["role"], r["content"]) for r in history_rows]
 
     if mode == "baseline":
+        client, secondary_client, query_vec, embed_tokens = _embed_query(
+            clean_query, client, secondary_client
+        )
         retrieval = hybrid_search(
             clean_query,
             active_topic=None,
@@ -815,7 +1114,10 @@ def answer_query(
         )
 
         resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
-        new_state = _update_slot_state(prev_state, clean_query, resolved_topic)
+        # Keep baseline generation and transcript replay independent of optimized decisions.
+        new_state = _resolve_turn(prev_state, clean_query, version)
+        new_state["active_topic"] = new_state["active_topic"] or resolved_topic
+        new_state["pending_slot"] = None
         costs = _calculate_stage_costs(
             mode="baseline",
             model_used=model_used,
@@ -877,156 +1179,106 @@ def answer_query(
             "costs": costs,
         }
 
-    # Optimized Mode
-    routed_model, top_k, routing_reason = classify_query_complexity(clean_query)
-    retrieval = hybrid_search(
-        clean_query,
-        active_topic=prev_state.get("active_topic"),
-        top_k=top_k,
-        db_path=db_path,
-        client=client,
-        query_vec=query_vec,
-    )
-    chunks = retrieval["results"]
-    resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
-    gate_topic = resolved_topic or ""
-
-    baseline_prompt_tokens = _measure_baseline_prompt_tokens(
-        clean_query, query_vec, db_path, client, prior_history=prior_history
-    )
-
-    with contextlib.closing(get_connection(db_path)) as conn:
-        cached, stale_ids = _lookup_semantic_cache(
-            conn, gate_topic, clean_query, query_vec, current_hashes
+    # Optimized mode. Never cache a clarifying question or an incomplete calculation.
+    new_state = _resolve_turn(prev_state, clean_query, version)
+    intent = new_state["intent"]
+    pending = new_state["pending_slot"]
+    local = intent in _TRAVEL_INTENTS | {"claim_approval", "compare_tiers", "learning_vp", "commute_bill"}
+    # Recompute monetary decisions from the current rules. Exact FAQ repeats can be reused.
+    cacheable = not pending and (not local or intent in {"hotel_limit", "compare_tiers"}
+                                or (intent == "meal_limit" and new_state["meal_days"] is None))
+    cached = None
+    stale_ids: list[int] = []
+    chunks: list[dict[str, Any]] = []
+    prompt_tokens = completion_tokens = baseline_prompt_tokens = 0
+    fallback_triggered = False
+    embed_tokens = 0
+    query_vec = None
+    if not local:
+        client, secondary_client, query_vec, embed_tokens = _embed_query(
+            clean_query, client, secondary_client
+        )
+        routed_model, top_k, routing_reason = classify_query_complexity(clean_query)
+        topic = new_state["active_topic"]
+        retrieval = hybrid_search(
+            clean_query, active_topic=topic or prev_state.get("active_topic"),
+            top_k=top_k, db_path=db_path, client=client, query_vec=query_vec,
+        )
+        chunks = retrieval["results"]
+        if not topic and chunks:
+            new_state["active_topic"] = chunks[0]["topic"]
+        baseline_prompt_tokens = _measure_baseline_prompt_tokens(
+            clean_query, query_vec, db_path, client, prior_history=prior_history
         )
 
-    if cached is not None:
-        new_state = _update_slot_state(prev_state, clean_query, resolved_topic)
-        est_baseline_completion = _estimate_tokens(cached["answer"])
-
-        costs = _calculate_stage_costs(
-            mode="optimized",
-            model_used="semantic_cache",
-            cache_hit=True,
-            prompt_tokens=0,
-            completion_tokens=0,
-            embed_tokens=embed_tokens,
-            baseline_prompt_tokens=baseline_prompt_tokens,
-            baseline_completion_tokens=est_baseline_completion,
-        )
-        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-
-        with _DB_WRITE_LOCK, contextlib.closing(get_connection(db_path)) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for sid in stale_ids:
-                conn.execute("DELETE FROM semantic_cache WHERE id = ?", (sid,))
-            _save_session_state(conn, session_id, new_state)
-            _record_cost_ledger(
-                conn,
-                session_id=session_id,
-                mode="optimized",
-                query=clean_query,
-                model_used="semantic_cache",
-                cache_hit=True,
-                prompt_tokens=0,
-                completion_tokens=0,
-                embed_tokens=embed_tokens,
-                costs=costs,
-                latency_ms=latency_ms,
+    gate_topic = new_state["active_topic"] or ""
+    signature = _extract_cache_signature(clean_query, new_state)
+    if cacheable:
+        with contextlib.closing(get_connection(db_path)) as conn:
+            cached, stale_ids = _lookup_semantic_cache(
+                conn, gate_topic, clean_query, query_vec, current_hashes, signature
             )
-            conn.commit()
 
-        return {
-            "session_id": session_id,
-            "mode": "optimized",
-            "query": clean_query,
-            "answer": cached["answer"],
-            "model_used": "semantic_cache",
-            "routed_model": "semantic_cache",
-            "fallback_triggered": False,
-            "routing_reason": "topic_gated_cache_hit",
-            "cache_hit": True,
-            "similarity_score": cached["similarity_score"],
-            "session_state": new_state,
-            "sources": cached["sources"],
-            "latency_ms": latency_ms,
-            "tokens": {
-                "prompt": 0,
-                "completion": 0,
-                "embed": embed_tokens,
-                "baseline_equiv_prompt": baseline_prompt_tokens,
-            },
-            "costs": costs,
-        }
-
-    new_state = _update_slot_state(prev_state, clean_query, resolved_topic)
-    sys_prompt, user_prompt = _build_optimized_prompt(clean_query, new_state, chunks)
-
-    answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
-        _generate_with_retry_and_fallback(
-            client,
-            routed_model,
-            user_prompt,
-            sys_prompt,
-            sleep_fn=sleep_fn,
-            secondary_client=secondary_client,
+    if pending:
+        answer = _QUESTIONS[pending]
+        model_used = routed_model = "clarification"
+        routing_reason = f"missing_{pending}"
+    elif cached:
+        answer, chunks = cached["answer"], cached["sources"]
+        model_used = routed_model = "exact_cache" if local else "semantic_cache"
+        routing_reason = "context_cache_hit"
+    elif local:
+        model_used = routed_model = "policy_calculator"
+        routing_reason = intent
+        with contextlib.closing(get_connection(db_path)) as conn:
+            conn.execute("BEGIN")
+            if _load_current_policy_hashes(conn) != current_hashes:
+                raise RuntimeError("Policy changed during this turn. Please retry.")
+            try:
+                answer, chunks = _local_answer(conn, new_state)
+            except ValueError:
+                # An edited or removed clause must not silently fall back to a stale cap.
+                answer = "I could not verify this rule in the current policy. Please check with HR."
+                cacheable = False
+                routing_reason = "unverified_policy"
+    else:
+        sys_prompt, user_prompt = _build_optimized_prompt(clean_query, new_state, chunks)
+        answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
+            _generate_with_retry_and_fallback(
+                client, routed_model, user_prompt, sys_prompt,
+                sleep_fn=sleep_fn, secondary_client=secondary_client,
+            )
         )
-    )
 
-    policy_hashes = {
-        c["section_id"]: current_hashes[c["section_id"]]
-        for c in chunks
-        if c["section_id"] in current_hashes
-    }
     costs = _calculate_stage_costs(
-        mode="optimized",
-        model_used=model_used,
-        cache_hit=False,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        embed_tokens=embed_tokens,
-        baseline_prompt_tokens=baseline_prompt_tokens,
-        baseline_completion_tokens=completion_tokens,
+        mode="optimized", model_used=model_used, cache_hit=cached is not None,
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+        embed_tokens=embed_tokens, baseline_prompt_tokens=baseline_prompt_tokens,
+        baseline_completion_tokens=completion_tokens or _estimate_tokens(answer),
     )
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-
-    with _DB_WRITE_LOCK, contextlib.closing(get_connection(db_path)) as conn:
+    with _DB_WRITE_LOCK, contextlib.closing(get_connection(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        for sid in stale_ids:
-            conn.execute("DELETE FROM semantic_cache WHERE id = ?", (sid,))
+        if _load_current_policy_hashes(conn) != current_hashes:
+            raise RuntimeError("Policy changed during this turn. Please retry.")
+        conn.executemany("DELETE FROM semantic_cache WHERE id = ?", [(i,) for i in stale_ids])
         _save_session_state(conn, session_id, new_state)
-        conn.execute(
-            """
-            INSERT INTO semantic_cache (
-                active_topic, query_text, query_embedding, answer,
-                policy_hashes_json, sources_json, model_used
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                gate_topic,
-                clean_query,
-                query_vec.tobytes(),
-                answer,
-                json.dumps(policy_hashes),
-                json.dumps(chunks),
-                model_used,
-            ),
-        )
+        if cacheable and cached is None and chunks:
+            hashes = {c["section_id"]: current_hashes[c["section_id"]] for c in chunks}
+            conn.execute(
+                """INSERT INTO semantic_cache (
+                    active_topic, query_text, query_embedding, answer,
+                    policy_hashes_json, sources_json, model_used, signature
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (gate_topic, clean_query, query_vec.tobytes() if query_vec is not None else b"",
+                 answer, json.dumps(hashes), json.dumps(chunks), model_used, signature),
+            )
         _record_cost_ledger(
-            conn,
-            session_id=session_id,
-            mode="optimized",
-            query=clean_query,
-            model_used=model_used,
-            cache_hit=False,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            embed_tokens=embed_tokens,
-            costs=costs,
-            latency_ms=latency_ms,
+            conn, session_id=session_id, mode="optimized", query=clean_query,
+            model_used=model_used, cache_hit=cached is not None, prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens, embed_tokens=embed_tokens,
+            costs=costs, latency_ms=latency_ms,
         )
-        conn.commit()
-
     return {
         "session_id": session_id,
         "mode": "optimized",
@@ -1036,8 +1288,8 @@ def answer_query(
         "routed_model": routed_model,
         "fallback_triggered": fallback_triggered,
         "routing_reason": routing_reason,
-        "cache_hit": False,
-        "similarity_score": None,
+        "cache_hit": cached is not None,
+        "similarity_score": cached["similarity_score"] if cached else None,
         "session_state": new_state,
         "sources": chunks,
         "latency_ms": latency_ms,
