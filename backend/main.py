@@ -93,7 +93,11 @@ def _ensure_kb_ready() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
+    if getattr(application.state, "shared_storage", False):
+        # Restore the current shared policy before the first ingestion.
+        yield
+        return
     try:
         _ensure_kb_ready()
     except RuntimeError as exc:

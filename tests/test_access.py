@@ -404,3 +404,54 @@ class AccessTests(unittest.TestCase):
                  if k != "policy_version" and v is not None}
         slim = json.dumps(prior, ensure_ascii=False, separators=(",", ":")) + "\n" + second
         self.assertEqual(later["optimized"]["tokens"]["context"], math.ceil(len(slim) / 4))
+
+
+class PreviewStorageTests(unittest.TestCase):
+    def test_worker_restart_and_upload(self):
+        import os
+        import subprocess
+        import sys
+        from textwrap import dedent
+        code = dedent("""
+            from unittest.mock import patch
+            import secrets
+            from fastapi.testclient import TestClient
+            import app
+            from backend import main
+            from tests.test_eval_suite import PolicyAwareMockModels
+            from types import SimpleNamespace
+            from functools import partial
+            from pathlib import Path
+            assert main.DB_PATH.parent == main.POLICIES_PATH.parent
+            assert main.DB_PATH.parent != Path('data').resolve()
+            client = SimpleNamespace(models=PolicyAwareMockModels())
+            for name in ('run_dual_chat','ingest_policies','answer_query'):
+                setattr(main, name, partial(getattr(main,name), client=client))
+            data = [None, None]
+            async def command(action,*args):
+                if action == 'HMGET':
+                    return data
+                assert action == 'EVAL'
+                data[:] = [str(int(args[-2])+1),args[-1]]
+                return 1
+            app.store.command = command
+            headers = {'X-Session-ID':'employee','X-Session-Token':secrets.token_hex(32)}
+            with TestClient(app.app) as http:
+                assert http.get('/').status_code == 200
+                assert http.get('/healthz').json()['storage']=='shared'
+                assert http.get('/api/ledger',headers=headers).status_code==200
+                assert http.get('/api/ledger',headers={**headers,'X-Session-Token':secrets.token_hex(32)}).status_code==401
+                changed = app.store.seed.decode().replace('16,000','17,000')
+                res = http.post('/api/policies/upload',headers={'X-Admin-API-Key':main.config.ADMIN_API_KEY}, json={'content':changed})
+                assert res.status_code==200, res.text
+                main.POLICIES_PATH.write_bytes(app.store.seed)
+                for q, expected in [('London 3 days','How many nights'),('2 nights','43,000')]:
+                    res = http.post('/api/chat/dual',headers=headers,json={'session_id':'employee','query':q})
+                    assert res.status_code==200, res.text
+                    assert expected in res.json()['optimized']['answer'],res.text
+                assert len(http.get('/api/ledger',headers=headers).json()['recent_turns'])==4
+        """)
+        subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).resolve().parents[1],
+                       env={**os.environ, "VERCEL":"1", "UPSTASH_REDIS_REST_URL":"https://example.invalid",
+                            "UPSTASH_REDIS_REST_TOKEN":secrets.token_hex(), "ADMIN_API_KEY":secrets.token_hex(),
+                            "GEMINI_API_KEY":""})

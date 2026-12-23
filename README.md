@@ -241,3 +241,21 @@ The isolated loopback process indexes the actual policy markdown in a temporary 
 ├── requirements.txt     # Python dependencies
 └── .env.example         # Environment variable template (copy to .env)
 ```
+
+## Vercel preview
+
+Use the repository root and FastAPI entrypoint `app.py`. Set `GEMINI_API_KEY` and
+`ADMIN_API_KEY` for the preview branch. A secondary Gemini key is optional.
+The checked-in policy is read-only. Each worker initializes a writable copy and
+SQLite database under the temporary directory.
+
+For shared state across cold starts connect a dedicated, private, non-evicting
+Upstash Redis database. Set `UPSTASH_REDIS_REST_URL` and
+`UPSTASH_REDIS_REST_TOKEN` (the KV_REST_API_URL and KV_REST_API_TOKEN pair also
+works). Check `/healthz` for shared storage and key presence. Without Redis,
+storage is temporary and per worker. Use synthetic employee data only.
+Preview snapshots include the policy and the entire SQLite database, including
+chat history. Use a dedicated store and remove it when the preview is retired.
+This small-demo adapter serializes requests per worker and checks versions on
+save. A conflicting write returns 409. It is unsuitable for production or
+concurrency benchmarks. Live benchmarks run separately from the preview store.
