@@ -1,0 +1,56 @@
+#btn-pricing { color: var(--emerald); border-color: var(--emerald-border); }
+#pricing {
+  width: min(530px, 100% - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 20px 70px rgb(15 23 42 / 18%);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#pricing::backdrop { background: rgb(15 23 42 / 38%); }
+#pricing h2, #pricing p, #pricing dl, #pricing dd { margin: 0; }
+#pricing h2 { font-size: 18px; letter-spacing: -.025em; }
+#pricing p { color: var(--text-secondary); font-size: 12px; }
+#pricing .policy-body { display: grid; gap: 14px; }
+#pricing fieldset {
+  border: 0; margin: 0; padding: 0; min-width: 0;
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px;
+}
+#pricing legend { padding: 0 0 8px; color: var(--text-secondary); }
+#pricing fieldset label {
+  padding: 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+}
+#pricing input[type=radio] { accent-color: var(--emerald); margin: 0 4px 0 0; vertical-align: middle; }
+#pricing fieldset label:has(:checked) {
+  background: var(--emerald-bg); border-color: var(--emerald); color: var(--emerald);
+}
+#pricing fieldset strong { display: block; font-size: 21px; }
+#pricing .inputs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+#pricing input[type=number] {
+  display: block; width: 100%; margin-top: 4px; border: 1px solid var(--border-strong);
+  padding: 8px; font: inherit; border-radius: 6px;
+}
+#pricing dl { padding: 12px 14px; background: var(--bg); border-radius: 8px; }
+#pricing dl div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+#pricing dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+#pricing .net { margin-top: 5px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--emerald); }
+#pricing .loss .net { color: var(--red); }
+@media (max-width: 1240px) {
+  .header { flex-wrap: wrap; height: auto; flex: none; padding: 10px 16px; gap: 8px; }
+  .header-controls { flex-wrap: wrap; gap: 6px; }
+  .wordmark-sub { display: none; }
+}
+@media (max-width: 730px) {
+  #btn-pricing { grid-column: 1/-1; grid-row: 4; }
+}
+@media (max-width: 480px) {
+  #pricing .inputs, #pricing fieldset { grid-template-columns: 1fr; }
+  #pricing fieldset label { display: flex; align-items: center; padding: 6px 10px; }
+  #pricing fieldset strong { margin-left: auto; font-size: 16px; }
+  #pricing .policy-body, #pricing .policy-heading { padding: 14px; }
+  #pricing input[type=number] { font-size: 16px; }
+}

@@ -33,14 +33,18 @@ def _env_str(name: str, default: str) -> str:
 
 
 # API Keys (loaded from .env / environment; never commit real keys)
+ADMIN_API_KEY = _env_str("ADMIN_API_KEY", "")
 GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
 GEMINI_API_KEY_SECONDARY = _env_str("GEMINI_API_KEY_SECONDARY", "")
 
 # Models & Embeddings
 EMBEDDING_MODEL = _env_str("RECKON_EMBEDDING_MODEL", "gemini-embedding-001")
 EMBEDDING_DIM = _env_int("RECKON_EMBEDDING_DIM", 256)
-LITE_MODEL = _env_str("RECKON_FAST_MODEL", "gemini-3.5-flash-lite")
-STRONG_MODEL = _env_str("RECKON_REASONING_MODEL", "gemini-3.8-flash")
+# Dual Race keeps a fixed pair even when standalone routing is customized.
+DUAL_BASELINE_MODEL = "gemini-2.5-flash"
+DUAL_OPTIMIZED_MODEL = "gemini-2.5-flash-lite"
+LITE_MODEL = _env_str("RECKON_FAST_MODEL", DUAL_OPTIMIZED_MODEL)
+STRONG_MODEL = _env_str("RECKON_REASONING_MODEL", DUAL_BASELINE_MODEL)
 BASELINE_MODEL = _env_str("RECKON_BASELINE_MODEL", STRONG_MODEL)
 FAST_MODEL = LITE_MODEL
 REASONING_MODEL = STRONG_MODEL
@@ -70,7 +74,7 @@ BASELINE_PINECONE_PER_QUERY = _env_float("RECKON_BASELINE_PINECONE_PER_QUERY", 0
 BASELINE_COHERE_RERANK_PER_SEARCH = _env_float("RECKON_BASELINE_COHERE_PER_SEARCH", 0.18588)
 BASELINE_EMBED_PER_1M = _env_float("RECKON_BASELINE_EMBED_PER_1M", 12.08)
 
-# Optimized tiers (gemini-3.5-flash-lite / gemini-3.8-flash + local SQLite RRF + DO 4GB VM)
+# Optimized tiers (gemini-2.5-flash-lite / gemini-2.5-flash + local SQLite RRF + DO 4GB VM)
 FAST_INPUT_PER_1M = _env_float("RECKON_FAST_INPUT_PER_1M", 13.94)
 FAST_OUTPUT_PER_1M = _env_float("RECKON_FAST_OUTPUT_PER_1M", 55.76)
 REASONING_INPUT_PER_1M = _env_float("RECKON_REASONING_INPUT_PER_1M", 69.71)

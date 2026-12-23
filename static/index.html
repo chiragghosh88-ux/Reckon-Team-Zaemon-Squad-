@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="/static/theme.js"></script>
   <title>RECKON · HR Reimbursement FinOps</title>
   <link rel="icon" href="data:," />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -111,11 +112,12 @@
       font-size: 11.5px;
       font-weight: 500;
       padding: 4px 9px;
-      border: none;
+      border: 1px solid transparent;
       border-radius: 3px;
       background: transparent;
       color: var(--text-muted);
       cursor: pointer;
+      transition: background-color .15s, color .15s, border-color .15s;
     }
 
     .seg-btn.active {
@@ -525,7 +527,7 @@
     /* Right Pane: Tight FinOps Surface */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       border-bottom: 1px solid var(--border);
       background: var(--surface);
     }
@@ -665,18 +667,157 @@
     }
 
     @media (max-width: 1100px) {
-      html, body { overflow: auto; }
+      html, body { height: auto; overflow: visible; }
       .app-shell { height: auto; min-height: 100vh; overflow: visible; }
       .workspace { height: auto; overflow: visible; flex-direction: column; }
       .left-pane { flex: none; height: 540px; border-right: none; border-bottom: 1px solid var(--border); }
       .right-pane { flex: none; height: auto; overflow: visible; }
-      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
     }
 
     @media (max-width: 900px) {
       .dual-compare-grid { grid-template-columns: 1fr; }
     }
+    /* Numeric columns keep the API's eight decimal places, including small fees. */
+    .right-pane { container-type: inline-size; }
+    .right-pane > :not(.telemetry-wrap) { flex: none; }
+    .section-bar, .stack-legend, .legend-items { flex-wrap: wrap; }
+    .stack-legend { gap: 5px; }
+    .kpi-cell, .stack-track, .composer input, .header-controls { min-width: 0; }
+    .kpi-cell { padding: 12px clamp(8px, 1.8cqi, 16px); }
+    .kpi-lbl { line-height: 1.35; margin-bottom: 5px; }
+    .kpi-val { font-size: clamp(14px, 2.35cqi, 18px); letter-spacing: -.025em; overflow-wrap: anywhere; }
+    .kpi-grid.large .kpi-val { font-size: 14px; }
+    .kpi-grid.large { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-cell.negative { background: var(--red-bg); }
+    .negative .kpi-val, .delta.negative, .dual-savings-bar.negative { color: var(--red); }
+    .dual-savings-bar.negative { border-color: #fecaca; background: var(--red-bg); }
+    .dual-savings-bar, .tag, .section-label, .error-banner { overflow-wrap: anywhere; }
+    .stack-panel { gap: 8px; padding-block: 12px; }
+    .stack-row { grid-template-columns: 60px minmax(0, 1fr) minmax(12ch, max-content); }
+    .stage-table, .history-table { table-layout: fixed; }
+    .stage-table th, .stage-table td, .history-table th, .history-table td {
+      padding: 7px clamp(5px, 1.4cqi, 12px);
+      overflow-wrap: anywhere;
+    }
+    .stage-table th, .stage-table td { text-align: right; }
+    .stage-table th:first-child, .stage-table td:first-child { width: 27%; text-align: left; }
+    .stage-table th:last-child { width: 15%; }
+    .stage-table td { font-size: clamp(11px, 1.82cqi, 13px); }
+    .stage-table td:nth-child(3), .delta { font-weight: 600; }
+    .delta { color: var(--text-muted); }
+    .delta.positive { color: var(--emerald); }
+    .stage-table .totals-row td { background: #f3f5f7; padding-block: 10px; }
+    .totals-row td:nth-child(2) { color: var(--amber); }
+    .totals-row td:nth-child(3) { color: var(--emerald); }
+    .stage-table tbody tr:not(.totals-row):hover td { background: #f8fafc; }
+    .stage-table caption { caption-side: bottom; font-size: 11px; padding: 7px 12px; text-align: left; color: var(--text-muted); }
+    .stage-table caption:empty { display: none; }
+    .context-note {
+      padding: 9px 12px;
+      color: var(--text-secondary);
+      background: white;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    .context-note summary { cursor: pointer; font-weight: 500; }
+    .context-note p { margin: 5px 0 0; }
+    .history-table th:first-child { width: 14%; }
+    .history-table th:nth-child(2) { width: 28%; }
+    .history-table th:nth-child(3) { width: 24%; }
+    .history-table th:nth-child(n+4), .history-table td:nth-child(n+4) { text-align: right; }
+    .history-table td { line-height: 1.4; }
+    .history-table th { position: sticky; top: 0; }
+    .telemetry-wrap { min-height: 136px; }
+    .btn:focus-visible, .seg-btn:focus-visible, #policy-dialog :focus-visible {
+      outline: 2px solid var(--emerald); outline-offset: 2px;
+    }
+    .starter-prompts { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .starter-prompts .btn { border-radius: 16px; font-size: 11.5px; }
+    .dual-col-head > div, .model-badge { min-width: 0; max-width: 100%; }
+    .tag.model-badge { font-size: 11.5px; font-weight: 650; line-height: 1.35; padding: 2px 6px; letter-spacing: -.01em; }
+    .history-table .model-badge { font-size: 11px; padding-inline: 4px; }
+    .dual-col-stats { gap: 4px 10px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+    .dual-col-stats span:nth-child(-n+2) { font-size: 12px; font-weight: 600; }
+    .dual-savings-bar span:first-child { font-weight: 700; font-size: 12.5px; letter-spacing: -.015em; }
+    .stage-table .num, .history-table .num { font-variant-numeric: tabular-nums; }
+    .stage-table .totals-row td, .stage-table td.delta.positive, .stage-table td.delta.negative { font-weight: 700; }
+    .history-table .num { font-weight: 600; }
+    .stage-table th { white-space: nowrap; }
+    .right-pane td { transition: background-color .14s; }
+    @media (hover: hover) {
+      .header .btn:enabled:hover, .starter-prompts .btn:hover { box-shadow: 0 1px 3px rgb(15 23 42 / 10%); }
+      .starter-prompts .btn:hover { color: var(--emerald); border-color: var(--emerald-border); background: var(--emerald-bg); }
+      .seg-btn:not(.active):hover { background: var(--surface); color: var(--text); }
+      .history-table tbody tr:hover td { background: var(--bg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .seg-btn, .btn, .right-pane td { transition: none; }
+    }
+    @container (530px < width <= 605px) {
+      .history-table th:nth-child(2) { width: 24%; }
+      .history-table th:nth-child(3) { width: 28%; }
+    }
+    @container (max-width: 605px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kpi-cell { padding: 9px 12px; }
+      .kpi-cell:nth-child(2) { border-right: none; }
+      .kpi-cell:nth-child(n+3) { border-top: 1px solid var(--border); }
+      .stage-table th, .stage-table td { padding-inline: 5px; }
+    }
+    @media (max-width: 940px) {
+      .header { height: auto; flex: none; flex-wrap: wrap; padding: 10px 16px; gap: 10px; }
+      .header-controls { flex-wrap: wrap; gap: 6px; }
+      .wordmark-sub { display: none; }
+    }
+    @media (max-width: 730px) {
+      .header { display: grid; grid-template-columns: 1fr auto; }
+      .header-controls { display: contents; }
+      .header .divider-v { display: none; }
+      .header .segmented { grid-row: 2; grid-column: 1/-1; }
+      .header .seg-btn { flex: 1; padding-block: 7px; }
+      .header .upload-trigger { grid-row: 1; grid-column: 2; }
+      .header #btn-clear-chat { justify-self: start; }
+      .wordmark-sub { display: inline; }
+      .composer { padding: 10px 12px; }
+      .composer input, #policy-key, #policy-text { font-size: 16px; }
+    }
+    @media (max-width: 540px) {
+      .wordmark-sub { display: none; }
+      .section-bar { padding: 9px 12px; }
+      .section-bar .segmented { width: 100%; }
+      .section-bar .seg-btn { flex: 1; padding-block: 6px; }
+      .chat-stream { padding: 12px; }
+      .left-pane { height: clamp(540px, 78dvh, 710px); }
+      .meta-strip { padding: 7px 12px; }
+      .stack-panel { padding: 10px 12px; }
+      .stack-legend { align-items: flex-start; flex-direction: column; }
+    }
+    /* Stack values with their column labels on phones. Keep semantic table headers. */
+    @container (max-width: 530px) {
+      .right-pane table, .right-pane tbody { display: block; }
+      .right-pane thead { position: absolute; width: 100%; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .right-pane thead tr { display: flex; flex-wrap: wrap; }
+      /* Remove desktop column widths from the visually hidden mobile heading row. */
+      .right-pane thead tr th:nth-child(n) {
+        display: block; width: max-content; min-width: max-content; flex: none;
+        white-space: nowrap; padding: 0; border: 0;
+      }
+      .history-table td:nth-child(3) { grid-column: 1/-1; }
+      .right-pane tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--border); padding: 9px 12px; gap: 8px; }
+      .right-pane tr td { border: none; text-align: left; padding: 0; width: auto; font-size: 12px; }
+      .right-pane tr td::before { content: attr(data-label); display: block; font: 500 10px/1.6 'Inter', sans-serif; color: var(--text-muted); }
+      .stage-table tr td:first-child, .history-table td:nth-child(2), .history-table td[colspan] { grid-column: 1/-1; width: auto; font-weight: 600; }
+      .stage-table .totals-row { background: #f3f5f7; }
+      .stage-table .totals-row td { padding-block: 0; }
+      .history-table tr td:nth-child(n+4) { text-align: left; }
+      .history-table td:nth-child(2) { grid-row: 1; }
+      .telemetry-scroll { max-height: 400px; }
+    }
   </style>
+  <link rel="stylesheet" href="/static/policies.css" />
+  <link rel="stylesheet" href="/static/pricing.css" />
+  <link rel="stylesheet" href="/static/dashboard.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -685,6 +826,10 @@
       <div class="wordmark-group">
         <span class="wordmark">RECKON</span>
         <span class="wordmark-sub">HR Reimbursement FinOps</span>
+        <button type="button" id="theme-toggle" class="btn" aria-label="Switch color theme">
+          <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+          <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        </button>
       </div>
       <div class="header-controls">
         <div class="segmented" role="group" aria-label="Execution mode">
@@ -693,8 +838,13 @@
           <button id="mode-baseline" class="seg-btn" type="button">Baseline</button>
         </div>
         <div class="divider-v"></div>
+        <button type="button" class="btn upload-trigger" id="btn-upload" aria-haspopup="dialog" aria-controls="policy-dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          Upload policies
+        </button>
+        <button type="button" id="btn-pricing" class="btn" aria-haspopup="dialog" aria-controls="pricing">Pricing &amp; Business Model</button>
         <button id="btn-clear-chat" class="btn" type="button">Clear Chat</button>
-        <button id="btn-reset-all" class="btn btn-danger" type="button">Reset All Data</button>
+        <button id="btn-reset-mine" class="btn btn-danger" type="button">Reset My Data</button>
       </div>
     </header>
 
@@ -719,19 +869,23 @@
         <div id="chat-messages" class="chat-stream">
           <div class="empty-state">
             Every query in <strong>Dual Race</strong> runs Unoptimized Baseline and RECKON Optimized concurrently into separate ledgers for live accuracy, latency, and ₹ cost comparison.
+            <div class="starter-prompts" id="starters">
+              <button class="btn" type="button">What is the monthly broadband cap?</button>
+              <button class="btn" type="button">Hotel limit in London?</button>
+            </div>
           </div>
         </div>
 
         <form id="chat-form" class="composer">
-          <input id="query-input" type="text" placeholder="Ask an HR reimbursement policy question (Enter to send)..." autocomplete="off" autofocus />
+          <input id="query-input" type="text" aria-label="Reimbursement question" placeholder="Ask about reimbursements…" autocomplete="off" autofocus />
           <button id="btn-send" class="btn btn-send" type="submit">Send</button>
         </form>
       </section>
 
-      <!-- Right Pane (52%): Dual 8-Stage FinOps Ledgers -->
+      <!-- Right Pane (52%): Dual 8-Stage FinOps Ledger -->
       <aside id="ledger-pane" class="right-pane">
         <div class="section-bar">
-          <span class="section-label">Dual 8-Stage FinOps Ledgers</span>
+          <span class="section-label">Dual 8-Stage FinOps Ledger</span>
           <div class="segmented" role="group" aria-label="Ledger scope">
             <button id="scope-turn" class="seg-btn active" type="button">Current Turn</button>
             <button id="scope-cumulative" class="seg-btn" type="button">Cumulative Totals</button>
@@ -741,7 +895,7 @@
         <!-- 4-KPI Summary Strip -->
         <div class="kpi-grid">
           <div class="kpi-cell">
-            <div class="kpi-lbl">Baseline Spend</div>
+            <div class="kpi-lbl" id="base-label">Baseline Spend</div>
             <div id="kpi-base-spend" class="kpi-val amber num">₹0.0000</div>
           </div>
           <div class="kpi-cell">
@@ -773,34 +927,43 @@
           <div class="stack-legend">
             <div class="legend-items">
               <span><i class="dot seg-llm"></i>LLM</span>
-              <span><i class="dot seg-vec"></i>Vector &amp; Rerank</span>
-              <span><i class="dot seg-inf"></i>Infra</span>
+              <span><i class="dot seg-vec"></i>Retrieval &amp; embeddings</span>
+              <span><i class="dot seg-inf"></i>KB, context &amp; infra</span>
             </div>
             <span id="scope-caption" class="num">Showing: Current Turn</span>
           </div>
         </div>
 
         <!-- Side-by-Side 8-Stage FinOps Table -->
-        <table>
+        <table class="stage-table" aria-label="Stage costs and savings in rupees">
+          <caption id="stage-caption"></caption>
           <thead>
             <tr>
               <th>Stage (01–08)</th>
-              <th>Baseline (₹)</th>
+              <th id="base-heading">Baseline (₹)</th>
               <th>RECKON (₹)</th>
-              <th>Savings (₹ / %)</th>
+              <th>Saved (₹)</th>
+              <th>Saved %</th>
             </tr>
           </thead>
           <tbody id="dual-stages-body"></tbody>
         </table>
 
-        <!-- Recent Ledger Telemetry -->
+        <details class="context-note">
+          <summary>How Stage 06 is calculated</summary>
+          <p id="context-counts" class="num"></p>
+          <p>Stage 06 estimates local work at one unit per four characters. Baseline reads the query and past messages. RECKON reads the query and compact state. Embedding and model usage are billed separately in Stages 02 and 07.</p>
+        </details>
+
+        <!-- This tab’s ledger -->
         <div class="telemetry-wrap">
           <div class="section-bar" style="border-top: 1px solid var(--border); background: var(--bg);">
-            <span class="section-label">Recent Ledger Telemetry</span>
+            <span class="section-label">This tab’s ledger</span>
+            <button class="btn" type="button" id="show-performance" aria-haspopup="dialog" aria-controls="performance-dialog">Benchmarks</button>
             <span id="turns-count" class="tag num">0B / 0O</span>
           </div>
           <div class="telemetry-scroll">
-            <table>
+            <table class="history-table" aria-label="Recent turns in this tab">
               <thead>
                 <tr>
                   <th>Mode</th>
@@ -820,8 +983,115 @@
     </main>
   </div>
 
+  <dialog id="performance-dialog" aria-labelledby="performance-title">
+    <header class="policy-heading">
+      <div><div class="section-label">FinOps · Performance</div><h2 id="performance-title">Benchmarks</h2></div>
+      <button class="btn icon-close" id="close-performance" aria-label="Close benchmarks">✕</button>
+    </header>
+    <div class="policy-body">
+      <section id="local-results"></section>
+      <form id="run-live">
+        <h3>Live Gemini evaluation</h3>
+        <p>10 questions per mode, then 100 concurrent RECKON requests across five prompts. Uses the server’s Gemini quota and may incur charges. Allow up to ten minutes.</p>
+        <label for="benchmark-key">Admin API key</label>
+        <div class="run-controls">
+          <input type="password" required id="benchmark-key" autocomplete="off" placeholder="Admin key" />
+          <button type="submit" class="btn btn-send" id="run-button">Run live benchmark</button>
+        </div>
+        <p id="benchmark-status" role="status"></p>
+      </form>
+      <section id="live-results"></section>
+      <button class="btn" id="download-performance" hidden>Save report (.json)</button>
+    </div>
+  </dialog>
+
+  <dialog id="pricing" aria-labelledby="pricing-title">
+    <form method="dialog">
+      <header class="policy-heading">
+        <div>
+          <div class="section-label">B2B SaaS · Illustrative pricing</div>
+          <h2 id="pricing-title">Pricing &amp; Business Model</h2>
+        </div>
+        <button class="btn icon-close" aria-label="Close pricing" formnovalidate>✕</button>
+      </header>
+      <div class="policy-body">
+        <fieldset>
+          <legend>Monthly subscription per active employee</legend>
+          <label><input type="radio" name="plan" value="9" checked>Starter<strong>₹9</strong></label>
+          <label><input type="radio" name="plan" value="19">Growth<strong>₹19</strong></label>
+          <label><input type="radio" name="plan" value="39">Enterprise<strong>₹39</strong></label>
+        </fieldset>
+        <div class="inputs">
+          <label>Active employees<input type="number" id="employees" min="1" max="10000000" value="100" required></label>
+          <label>Monthly baseline spend (₹)<input type="number" id="spend" min="0" max="1000000000000" step="0.01" value="5000" required></label>
+        </div>
+        <p id="projection-note"></p>
+        <dl id="projection" aria-live="polite">
+          <div><dt>Gross monthly savings</dt><dd id="gross">—</dd></div>
+          <div><dt>Monthly subscription</dt><dd id="fee">—</dd></div>
+          <div class="net"><dt>Net monthly savings</dt><dd id="net">—</dd></div>
+          <div class="net"><dt>Monthly ROI</dt><dd id="roi">—</dd></div>
+        </dl>
+        <p>Use your monthly AI operating spend before RECKON. Net savings subtract the subscription from projected savings. ROI divides net savings by the subscription.</p>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="policy-dialog" aria-labelledby="policy-title" aria-describedby="policy-intro">
+    <form id="policy-form" autocomplete="off">
+      <header class="policy-heading">
+        <span class="policy-icon">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6M8 13h8M8 17h5"/></svg>
+        </span>
+        <div>
+          <div class="section-label">Admin access</div>
+          <h2 id="policy-title">Upload policies</h2>
+        </div>
+        <button type="button" id="policy-close" class="btn icon-close" aria-label="Close policy uploader">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </header>
+      <div class="policy-body">
+        <p id="policy-intro">This replaces the policy document for everyone. Include every section you want to keep.</p>
+        <fieldset id="policy-fields">
+          <div class="segmented" role="group" aria-label="Policy source">
+            <button type="button" id="policy-from-file" class="seg-btn active" aria-pressed="true">Upload file</button>
+            <button type="button" id="policy-from-text" class="seg-btn" aria-pressed="false">Paste Markdown</button>
+          </div>
+          <div id="policy-file-area">
+            <input type="file" id="policy-file" accept=".pdf,application/pdf,.md,.markdown,text/markdown" hidden />
+            <button type="button" id="policy-drop" aria-controls="policy-file">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+              <strong id="policy-filename">Choose PDF or Markdown</strong>
+              <span id="policy-hint">Drop a text PDF (2 MB max) or a .md file</span>
+            </button>
+          </div>
+          <textarea id="policy-text" hidden rows="6" aria-label="Policy Markdown"
+            placeholder="## Domestic Travel &amp; Stay&#10;Enter the complete policy here…" spellcheck="false"></textarea>
+          <p class="field-hint" id="policy-sections">Start each section with a ## heading.</p>
+          <label for="policy-key">Admin API key</label>
+          <input type="password" id="policy-key" required placeholder="Enter your admin key"
+            autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="key-hint" />
+          <p id="key-hint" class="field-hint">Cleared after each request. PDF preview requires confirmation before replacement.</p>
+        </fieldset>
+        <div id="policy-status" role="status" aria-live="polite" aria-atomic="true"></div>
+        <dl id="policy-stats" hidden>
+          <div><dt>Indexed</dt><dd id="policy-embedded"></dd></div>
+          <div><dt>Unchanged</dt><dd id="policy-skipped"></dd></div>
+          <div><dt>Removed</dt><dd id="policy-deleted"></dd></div>
+          <div><dt>Cache cleared</dt><dd id="policy-evicted"></dd></div>
+        </dl>
+      </div>
+      <footer class="policy-footer">
+        <button class="btn" id="policy-cancel" type="button">Cancel</button>
+        <button class="btn btn-send" id="policy-submit" type="submit">Replace policies</button>
+      </footer>
+    </form>
+  </dialog>
+  <script src="/static/session.js"></script>
+  <script src="/static/policies.js"></script>
+  <script src="/static/performance.js"></script>
   <script>
-    const SESSION_ID = "chiru_demo";
     let currentMode = "dual";
     let ledgerScope = "turn";
     let isSending = false;
@@ -844,11 +1114,22 @@
       const n = Number(v);
       return Number.isFinite(n) ? n : fallback;
     };
-    const fmtMicro = (v) => `₹${safeNum(v).toFixed(4)}`;
+    // The stage table is exact to 10^-8 INR. Keep small nonzero fees visible in compact cards too.
+    const fmtMicro = (v) => {
+      const amount = safeNum(v);
+      const digits = amount !== 0 && Math.abs(amount) < 0.0001 ? 8 : 4;
+      return (amount < 0 ? "−₹" : "₹") + Math.abs(amount).toFixed(digits);
+    };
+    function formatPercent(delta, base) {
+      if (delta == null || base <= 0) return "—";
+      const value = (delta / base) * 100;
+      if (value && Math.abs(value) < 0.01) return value < 0 ? ">−0.01%" : "<0.01%";
+      return value.toFixed(2) + "%";
+    }
     const el = (id) => document.getElementById(id);
 
-    async function fetchJson(url, options = {}) {
-      const res = await fetch(url, options);
+    async function fetchJson(url, payload) {
+      const res = await employeeRequest(url, payload);
       const raw = await res.text();
       let data = {};
       if (raw) {
@@ -859,7 +1140,7 @@
         }
       }
       if (!res.ok) {
-        throw new Error(data.detail || `Request failed (${res.status})`);
+        throw new Error(data.detail?.message || data.detail || `Request failed (${res.status})`);
       }
       return data;
     }
@@ -909,68 +1190,118 @@
       const draw = (id, bk) => {
         el(id).innerHTML = `
           <div class="seg-llm" style="width:${((bk.llm / scaleMax) * 100).toFixed(1)}%" title="LLM: ${fmtMicro(bk.llm)}"></div>
-          <div class="seg-vec" style="width:${((bk.vec / scaleMax) * 100).toFixed(1)}%" title="Vector & Rerank: ${fmtMicro(bk.vec)}"></div>
-          <div class="seg-inf" style="width:${((bk.inf / scaleMax) * 100).toFixed(1)}%" title="Infra: ${fmtMicro(bk.inf)}"></div>
+          <div class="seg-vec" style="width:${((bk.vec / scaleMax) * 100).toFixed(1)}%" title="Retrieval & embeddings: ${fmtMicro(bk.vec)}"></div>
+          <div class="seg-inf" style="width:${((bk.inf / scaleMax) * 100).toFixed(1)}%" title="KB, context & infra: ${fmtMicro(bk.inf)}"></div>
         `;
       };
       draw("bar-baseline", b);
       draw("bar-reckon", o);
-      el("bar-baseline-val").textContent = fmtMicro(baseTotal);
-      el("bar-reckon-val").textContent = fmtMicro(optTotal);
+      el("bar-baseline-val").textContent = "₹" + baseTotal.toFixed(8);
+      el("bar-reckon-val").textContent = "₹" + optTotal.toFixed(8);
     }
+
+    let projectionRate = null;
+    const rupees = new Intl.NumberFormat("en-IN", {style: "currency", currency: "INR"});
+
+    function updateProjection() {
+      const people = el("employees");
+      const spend = el("spend");
+      const plan = el("pricing").querySelector("input[name=plan]:checked");
+      const fee = people.validity.valid ? people.valueAsNumber * Number(plan.value) : null;
+      const valid = fee !== null && spend.validity.valid;
+      const gross = valid && projectionRate !== null ? spend.valueAsNumber * projectionRate : null;
+      const net = gross === null ? null : gross - fee;
+      el("projection-note").textContent = !valid ? "Enter a positive employee count and a valid monthly spend."
+        : projectionRate === null ? "Run Dual Race and select Current Turn to get a comparable cost reduction."
+        : el("scope-caption").textContent + " · " + el("base-label").textContent +
+          " · " + el("kpi-reduction").textContent + " cost reduction applied to monthly spend.";
+      for (const [id, value] of Object.entries({gross, fee, net})) {
+        el(id).textContent = value === null ? "—" : rupees.format(value);
+      }
+      el("roi").textContent = net === null ? "—" : (100 * net / fee).toFixed(2) + "%";
+      el("projection").classList.toggle("loss", net < 0);
+    }
+    el("btn-pricing").addEventListener("click", () => {
+      updateProjection();
+      el("pricing").showModal();
+    });
+    el("pricing").addEventListener("input", updateProjection);
 
     function renderDualStageTable() {
-      let baseStages = {};
-      let optStages = {};
-      let baseTotal = 0;
-      let optTotal = 0;
+      const cumulative = ledgerScope === "cumulative";
+      const baseLedger = cumulativeData?.baseline_ledger;
+      const optLedger = cumulativeData?.optimized_ledger;
+      const estimated = !cumulative && activeTurnData?.estimated;
+      const baseStages = (cumulative ? baseLedger?.stage_totals : activeTurnData?.baselineStages) || {};
+      const optStages = (cumulative ? optLedger?.stage_totals : activeTurnData?.optimizedStages) || {};
+      const hasBase = cumulative ? Boolean(baseLedger?.turn_count) : Boolean(activeTurnData?.baselineStages);
+      const hasOpt = cumulative ? Boolean(optLedger?.turn_count) : Boolean(activeTurnData?.optimizedStages);
+      const baseTotal = safeNum(cumulative ? baseLedger?.total_cost_inr : activeTurnData?.baseTotal);
+      const optTotal = safeNum(cumulative ? optLedger?.total_cost_inr : activeTurnData?.optTotal);
+      const unequal = cumulative && baseLedger?.turn_count !== optLedger?.turn_count;
+      const compare = hasBase && hasOpt && !unequal;
+      const difference = (b, o) => compare ? Number((b - o).toFixed(8)) : null;
+      const saving = difference(baseTotal, optTotal);
+      const pct = formatPercent(saving, baseTotal);
 
-      if (ledgerScope === "cumulative" && cumulativeData) {
-        baseStages = cumulativeData.baseline_ledger?.stage_totals || {};
-        optStages = cumulativeData.optimized_ledger?.stage_totals || {};
-        baseTotal = Number(cumulativeData.baseline_ledger?.total_cost_inr || 0);
-        optTotal = Number(cumulativeData.optimized_ledger?.total_cost_inr || 0);
-      } else if (activeTurnData) {
-        baseStages = activeTurnData.baselineStages || {};
-        optStages = activeTurnData.optimizedStages || {};
-        baseTotal = Number(activeTurnData.baseTotal || 0);
-        optTotal = Number(activeTurnData.optTotal || 0);
-      }
-
-      el("scope-caption").textContent = ledgerScope === "cumulative" ? "Showing: Cumulative Totals" : "Showing: Current Turn";
+      el("scope-caption").textContent = cumulative ? "Cumulative totals" : "Current turn";
+      el("base-heading").textContent = estimated ? "Est. base (₹)" : "Baseline (₹)";
+      el("base-label").textContent = estimated ? "Est. baseline" : "Baseline spend";
+      el("stage-caption").textContent = estimated
+        ? "Baseline costs are estimated. Use Dual Race to run both models."
+        : unequal ? "Savings are hidden because the two modes have different turn counts." : "";
       renderStackedBars(baseStages, optStages, baseTotal, optTotal);
+      const baseUnits = cumulative ? baseLedger?.context_tokens : activeTurnData?.baseContext;
+      const optUnits = cumulative ? optLedger?.context_tokens : activeTurnData?.optContext;
+      el("context-counts").textContent = "Local units · Baseline " + (baseUnits ?? "—") + " · RECKON " + (optUnits ?? "—");
+      const setKpi = (id, amount) => {
+        const node = el(id);
+        node.textContent = amount == null ? "—" : (amount < 0 ? "−₹" : "₹") + Math.abs(amount).toFixed(8);
+      };
+      setKpi("kpi-base-spend", hasBase ? baseTotal : null);
+      setKpi("kpi-opt-spend", hasOpt ? optTotal : null);
+      setKpi("kpi-net-saved", saving);
+      el("kpi-reduction").textContent = pct;
+      projectionRate = compare && baseTotal > 0 ? saving / baseTotal : null;
+      if (el("pricing").open) updateProjection();
+      const kpis = el("ledger-pane").querySelector(".kpi-grid");
+      kpis.classList.toggle("large", [...kpis.querySelectorAll(".kpi-val")].some(n => n.textContent.length > 12));
+      kpis.querySelectorAll(".tinted").forEach(cell => cell.classList.toggle("negative", saving < 0));
+      if (!hasBase) el("bar-baseline-val").textContent = "—";
+      if (!hasOpt) el("bar-reckon-val").textContent = "—";
 
       const tbody = el("dual-stages-body");
-      tbody.innerHTML = "";
+      tbody.replaceChildren();
+      const addRow = (name, base, opt, total = false) => {
+        const diff = difference(base, opt);
+        const sign = diff > 0 ? "positive" : diff < 0 ? "negative" : "";
+        const row = tbody.insertRow();
+        if (total) row.className = "totals-row";
+        const cell = (text, label, cls) => {
+          const td = row.insertCell();
+          td.textContent = text;
+          td.className = cls;
+          if (label) td.dataset.label = label;
+        };
+        cell(name, "", "");
+        cell(hasBase ? base.toFixed(8) : "—", el("base-heading").textContent, "num");
+        cell(hasOpt ? opt.toFixed(8) : "—", "RECKON (₹)", "num");
+        cell(diff == null ? "—" : diff.toFixed(8), "Saved (₹)", "num delta " + sign);
+        cell(formatPercent(diff, base), "Saved %", "num delta " + sign);
+      };
       for (const [key, title] of STAGES) {
-        const bv = Number(baseStages[key] || 0);
-        const ov = Number(optStages[key] || 0);
-        const diff = bv - ov;
-        const pct = bv > 0 ? (diff / bv) * 100 : 0;
-        const color = diff > 0 ? "var(--emerald)" : "var(--text-muted)";
-
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td>${title}</td>
-          <td class="num">${fmtMicro(bv)}</td>
-          <td class="num"><strong>${fmtMicro(ov)}</strong></td>
-          <td class="num" style="color:${color};font-weight:600;">${fmtMicro(diff)} (${pct.toFixed(0)}%)</td>
-        `;
-        tbody.appendChild(tr);
+        addRow(title, safeNum(baseStages[key]), safeNum(optStages[key]));
       }
-
-      const totalDiff = baseTotal - optTotal;
-      const totalPct = baseTotal > 0 ? (totalDiff / baseTotal) * 100 : 0;
-      const totalRow = document.createElement("tr");
-      totalRow.className = "totals-row";
-      totalRow.innerHTML = `
-        <td>Total (${ledgerScope === "cumulative" ? "Cumulative" : "Current Turn"})</td>
-        <td class="num" style="color:var(--amber);">${fmtMicro(baseTotal)}</td>
-        <td class="num" style="color:var(--emerald);">${fmtMicro(optTotal)}</td>
-        <td class="num" style="color:var(--emerald);">${fmtMicro(totalDiff)} (${totalPct.toFixed(1)}%)</td>
-      `;
-      tbody.appendChild(totalRow);
+      addRow(cumulative ? "Total · cumulative" : "Total · this turn", baseTotal, optTotal, true);
     }
+
+    const starterMarkup = el("starters").outerHTML;
+    el("chat-messages").addEventListener("click", event => {
+      const chip = event.target.closest(".starter-prompts button");
+      if (!chip || isSending) return;
+      el("query-input").value = chip.textContent;
+      el("query-input").focus();
+    });
 
     function appendUserMessage(text) {
       const stream = el("chat-messages");
@@ -1078,6 +1409,18 @@
       return wrap;
     }
 
+    function modelBadge(result) {
+      const model = result.model_used || result.routed_model || "—";
+      const labels = {
+        python_calculator: "Python calculator", policy_lookup: "Python lookup",
+        clarification_prompt: "Python clarification", security_guardrail: "Python guardrail",
+        exact_cache: "Python exact cache", semantic_cache: "Python semantic cache"
+      };
+      const label = Object.hasOwn(labels, model) ? labels[model] : model;
+      const color = result.mode === "baseline" ? "amber" : "emerald";
+      return `<span class="tag model-badge ${color}" title="${escapeHtml(model)}">${escapeHtml(label)}</span>`;
+    }
+
     function appendAssistantCard(primary, baselineCompare = null, dualSavings = null) {
       const stream = el("chat-messages");
       const card = document.createElement("div");
@@ -1092,7 +1435,6 @@
         baseCol.className = "dual-col dual-col-baseline";
         const bPrompt = baselineCompare.tokens?.prompt || 0;
         const bTotalTok = bPrompt + (baselineCompare.tokens?.completion || 0);
-        const bDisplayModel = baselineCompare.routed_model || "gemini-3.8-flash";
         const bFallbackTag = baselineCompare.fallback_triggered
           ? `<span class="tag amber" title="Quota fallback to ${escapeHtml(baselineCompare.model_used)}">fallback</span>`
           : "";
@@ -1100,7 +1442,7 @@
           <div class="dual-col-head">
             <span class="tag amber" style="font-weight:600;">UNOPTIMIZED BASELINE</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
-              <span class="tag">${escapeHtml(bDisplayModel)}</span>
+              ${modelBadge(baselineCompare)}
               ${bFallbackTag}
             </div>
           </div>
@@ -1121,9 +1463,8 @@
         optCol.className = "dual-col dual-col-optimized";
         const oPrompt = primary.tokens?.prompt || 0;
         const oTotalTok = oPrompt + (primary.tokens?.completion || 0);
-        const oDisplayModel = primary.cache_hit ? "semantic_cache" : (primary.routed_model || primary.model_used);
         const cachePill = primary.cache_hit
-          ? `<span class="tag emerald" style="font-weight:600;">CACHE HIT ₹0</span>`
+          ? `<span class="tag emerald" style="font-weight:600;">CACHE HIT · ₹0 LLM</span>`
           : "";
         const oFallbackTag = primary.fallback_triggered
           ? `<span class="tag amber" title="Fallback to ${escapeHtml(primary.model_used)}">fallback</span>`
@@ -1133,7 +1474,7 @@
             <span class="tag emerald" style="font-weight:600;">RECKON OPTIMIZED</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              <span class="tag">${escapeHtml(oDisplayModel)}</span>
+              ${modelBadge(primary)}
               ${oFallbackTag}
             </div>
           </div>
@@ -1154,9 +1495,12 @@
         card.appendChild(grid);
 
         const savingsBar = document.createElement("div");
-        savingsBar.className = "dual-savings-bar";
+        const more = dualSavings.delta_inr < 0;
+        const change = more ? "Extra cost" : "Saved";
+        const percent = Math.abs(dualSavings.savings_pct).toFixed(2);
+        savingsBar.className = "dual-savings-bar" + (more ? " negative" : "");
         savingsBar.innerHTML = `
-          <span class="num">Saved ${fmtMicro(dualSavings.delta_inr)} (${Number(dualSavings.savings_pct).toFixed(1)}% cheaper)</span>
+          <span class="num">${change} ${fmtMicro(Math.abs(dualSavings.delta_inr))} (${percent}% ${more ? "higher" : "cheaper"})</span>
           <span class="num">Prompt tokens: ${bPrompt} → ${oPrompt}</span>
         `;
         card.appendChild(savingsBar);
@@ -1166,15 +1510,14 @@
         singleCol.className = `dual-col ${isBase ? "dual-col-baseline" : "dual-col-optimized"}`;
         const sPrompt = primary.tokens?.prompt || 0;
         const sTotalTok = sPrompt + (primary.tokens?.completion || 0);
-        const cachePill = primary.cache_hit ? `<span class="tag emerald">CACHE HIT ₹0</span>` : "";
-        const sDisplayModel = isBase ? (primary.routed_model || "gemini-3.8-flash") : (primary.routed_model || primary.model_used);
+        const cachePill = primary.cache_hit ? `<span class="tag emerald">CACHE HIT · ₹0 LLM</span>` : "";
         const sFallbackTag = primary.fallback_triggered ? `<span class="tag amber">fallback</span>` : "";
         singleCol.innerHTML = `
           <div class="dual-col-head">
             <span class="tag ${isBase ? "amber" : "emerald"}" style="font-weight:600;">${isBase ? "UNOPTIMIZED BASELINE" : "RECKON OPTIMIZED"}</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              <span class="tag">${escapeHtml(sDisplayModel)}</span>
+              ${modelBadge(primary)}
               ${sFallbackTag}
               <span class="tag num">${Number(primary.latency_ms).toFixed(0)} ms</span>
               <span class="tag num"><strong>${fmtMicro(primary.total_turn_cost_inr)}</strong></span>
@@ -1205,10 +1548,6 @@
         const s = data.summary || {};
         cumulativeData = ds;
 
-        el("kpi-base-spend").textContent = fmtMicro(baseL.total_cost_inr);
-        el("kpi-opt-spend").textContent = fmtMicro(optL.total_cost_inr);
-        el("kpi-net-saved").textContent = fmtMicro(ds.net_saved_inr);
-        el("kpi-reduction").textContent = `${safeNum(ds.overall_savings_pct).toFixed(1)}%`;
         el("header-cache-pill").textContent = `Cache Hit Rate: ${safeNum(s.cache_hit_rate_pct).toFixed(1)}%`;
         el("turns-count").textContent = `${safeNum(baseL.turn_count)}B / ${safeNum(optL.turn_count)}O`;
 
@@ -1221,15 +1560,14 @@
           for (const row of turns) {
             const tr = document.createElement("tr");
             const modeTag = row.mode === "baseline" ? "BASE" : "OPT";
-            const modelLabel = row.cache_hit ? "CACHE HIT" : (row.model_used || "—");
             const fullQ = String(row.query_text || "");
             const shortQ = fullQ.length > 26 ? fullQ.slice(0, 26) + "…" : fullQ;
             tr.innerHTML = `
               <td><span class="tag ${row.mode === "baseline" ? "amber" : "emerald"}">${modeTag}</span></td>
               <td title="${escapeHtml(fullQ)}">${escapeHtml(shortQ)}</td>
-              <td>${escapeHtml(modelLabel)}</td>
-              <td class="num">${fmtMicro(row.total_cost_inr)}</td>
-              <td class="num">${safeNum(row.latency_ms).toFixed(0)} ms</td>
+              <td>${modelBadge(row)}</td>
+              <td class="num" data-label="Cost">${fmtMicro(row.total_cost_inr)}</td>
+              <td class="num" data-label="Latency">${safeNum(row.latency_ms).toFixed(0)} ms</td>
             `;
             historyBody.appendChild(tr);
           }
@@ -1260,10 +1598,11 @@
     }
 
     function setControlsDisabled(disabled) {
+      el("btn-upload").disabled = disabled;
       el("btn-send").disabled = disabled;
       el("btn-send").textContent = disabled ? "Running…" : "Send";
       el("btn-clear-chat").disabled = disabled;
-      el("btn-reset-all").disabled = disabled;
+      el("btn-reset-mine").disabled = disabled;
     }
 
     async function sendQuery(queryText) {
@@ -1277,11 +1616,7 @@
 
       try {
         if (currentMode === "dual") {
-          const data = await fetchJson("/api/chat/dual", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: SESSION_ID, query: clean }),
-          });
+          const data = await fetchJson("/api/chat/dual", { query: clean });
           removeLoadingCard();
           appendAssistantCard(data.optimized, data.baseline, {
             delta_inr: data.delta_inr,
@@ -1289,30 +1624,31 @@
           });
           updateStatePills(data.optimized?.state);
           activeTurnData = {
+            baseContext: data.baseline?.tokens?.context,
+            optContext: data.optimized?.tokens?.context,
             baselineStages: data.baseline?.cost_breakdown_inr || {},
             optimizedStages: data.optimized?.cost_breakdown_inr || {},
             baseTotal: safeNum(data.baseline?.total_turn_cost_inr),
             optTotal: safeNum(data.optimized?.total_turn_cost_inr),
           };
         } else {
-          const data = await fetchJson("/api/chat", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: SESSION_ID, query: clean, mode: currentMode }),
-          });
+          const data = await fetchJson("/api/chat", { query: clean, mode: currentMode });
           removeLoadingCard();
           appendAssistantCard(data);
           updateStatePills(data.state);
           activeTurnData =
             currentMode === "baseline"
               ? {
+                  baseContext: data.tokens?.context,
                   baselineStages: data.cost_breakdown_inr || {},
-                  optimizedStages: {},
+                  optimizedStages: null,
                   baseTotal: safeNum(data.total_turn_cost_inr),
                   optTotal: 0,
                 }
               : {
-                  baselineStages: {},
+                  optContext: data.tokens?.context,
+                  baselineStages: data.baseline_estimate_inr,
+                  estimated: true,
                   optimizedStages: data.cost_breakdown_inr || {},
                   baseTotal: safeNum(data.baseline_equivalent_cost_inr),
                   optTotal: safeNum(data.total_turn_cost_inr),
@@ -1371,37 +1707,34 @@
       sendQuery(q);
     });
 
-    async function performReset(resetAll) {
+    async function performReset(resetMyData) {
       if (isSending) return;
+      isSending = true;
       showError("");
       setControlsDisabled(true);
       try {
-        await fetchJson("/api/reset", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ session_id: SESSION_ID, reset_all: resetAll }),
-        });
+        await fetchJson("/api/reset", { reset_session_data: resetMyData });
         updateStatePills(null);
-        if (resetAll) {
-          activeTurnData = null;
-          cumulativeData = null;
-        }
+        activeTurnData = null;
+        if (resetMyData) cumulativeData = null;
         el("chat-messages").innerHTML = `
           <div class="empty-state">
-            ${resetAll ? "All ledger telemetry, cache, and session state reset to zero." : "Chat and active session slots cleared."} Ask an HR reimbursement question below.
+            ${resetMyData ? "This tab’s history, totals and cached answers were cleared." : "Chat and active session slots cleared."} Ask an HR reimbursement question below.
+            ${starterMarkup}
           </div>
         `;
         await refreshLedger();
       } catch (err) {
         showError(`Reset failed: ${err.message}`);
       } finally {
+        isSending = false;
         setControlsDisabled(false);
         el("query-input").focus();
       }
     }
 
     el("btn-clear-chat").addEventListener("click", () => performReset(false));
-    el("btn-reset-all").addEventListener("click", () => performReset(true));
+    el("btn-reset-mine").addEventListener("click", () => performReset(true));
 
     refreshLedger();
     el("query-input").focus();

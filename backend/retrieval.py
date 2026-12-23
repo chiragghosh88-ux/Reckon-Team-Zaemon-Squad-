@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
+from collections import OrderedDict
+from functools import lru_cache
+import hashlib
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -45,15 +48,107 @@ def _sanitize_fts_query(query: str) -> str:
     return " OR ".join(tokens)
 
 
+class _PolicyReader:
+    """Bounded, process-local cache. Never store session data or employee answers."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.identity = None
+        self.conn = None
+        self.checked_at = 0
+        self.version = None
+        self.hashes = None
+        self.rows = ()
+        self.matrix = None
+        self.keywords = OrderedDict()
+
+    def _connect(self):
+        stat = self.path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        if identity != self.identity:
+            if self.conn is not None:
+                self.conn.close()
+            self.conn = get_connection(self.path)
+            self.conn.execute("PRAGMA query_only=ON")
+            self.identity = identity
+            self.version = self.hashes = None
+            self.keywords.clear()
+        return self.conn
+
+    def _refresh(self, conn, version):
+        # Ledger writes also change data_version. Reload content and vectors
+        # only if at least one section digest or ID changed.
+        hashes = dict(conn.execute("SELECT section_id, sha256_hash FROM chunks ORDER BY id"))
+        if hashes != self.hashes:
+            records = tuple(conn.execute(
+                "SELECT section_id, topic, content, embedding FROM chunks ORDER BY id"
+            ))
+            matrix = None
+            if records:
+                matrix = np.vstack([np.frombuffer(r["embedding"], np.float32) for r in records])
+                matrix.flags.writeable = False
+            self.rows, self.matrix, self.hashes = records, matrix, hashes
+            self.keywords.clear()
+        self.version = version
+
+    def read(self, fts_query: str, started: float, policy_hashes: dict[str, str] | None):
+        digest = hashlib.sha256(fts_query.encode()).digest()
+        with self.lock:
+            # Use the hashes already read by the engine, or a WAL check made
+            # after this lookup started. Neither path uses a time-based TTL.
+            if digest in self.keywords and (
+                started <= self.checked_at or (policy_hashes is not None and policy_hashes == self.hashes)
+            ):
+                self.keywords.move_to_end(digest)
+                return self.rows, self.matrix, self.keywords[digest]
+            checked_at = time.perf_counter()
+            try:
+                conn = self._connect()
+            except FileNotFoundError:
+                return (), None, {}
+            if digest in self.keywords:
+                if conn.execute("PRAGMA data_version").fetchone()[0] == self.version:
+                    self.checked_at = checked_at
+                    self.keywords.move_to_end(digest)
+                    return self.rows, self.matrix, self.keywords[digest]
+
+            # Read all ranking inputs from the same snapshot on a miss.
+            with conn:
+                conn.execute("BEGIN")
+                version = conn.execute("PRAGMA data_version").fetchone()[0]
+                if version != self.version:
+                    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunks'").fetchone():
+                        return (), None, {}
+                    self._refresh(conn, version)
+                if digest not in self.keywords:
+                    self.keywords[digest] = _bm25_ranks(conn, fts_query) if self.rows else {}
+                    if len(self.keywords) > 256:
+                        self.keywords.popitem(last=False)
+                self.checked_at = checked_at
+                return self.rows, self.matrix, self.keywords[digest]
+
+
+@lru_cache(maxsize=8)
+def _reader(path: Path) -> _PolicyReader:
+    return _PolicyReader(path)
+
+
+def close_policy_reader(path: Path) -> None:
+    """Release a disposable benchmark DB before Windows removes its directory."""
+    reader = _reader(path.absolute())
+    with reader.lock:
+        if reader.conn is not None:
+            reader.conn.close()
+        reader.conn = reader.identity = reader.version = reader.hashes = None
+        reader.rows, reader.matrix = (), None
+        reader.keywords.clear()
+
+
 def _dense_ranks(
-    query_vec: np.ndarray, rows: list[sqlite3.Row]
+    query_vec: np.ndarray, rows: tuple[sqlite3.Row, ...], matrix: np.ndarray
 ) -> dict[str, tuple[int, float]]:
-    """Compute exact cosine similarity via matrix multiplication on L2-normalized vectors."""
-    if not rows:
-        return {}
-    matrix = np.vstack(
-        [np.frombuffer(row["embedding"], dtype=np.float32) for row in rows]
-    )
+    """Compute exact cosine similarity on the immutable normalized policy matrix."""
     if matrix.shape[1] != EMBEDDING_DIM or query_vec.shape[0] != EMBEDDING_DIM:
         raise ValueError(
             f"Expected {EMBEDDING_DIM}-dim vectors, got matrix={matrix.shape[1]}, query={query_vec.shape[0]}."
@@ -96,48 +191,26 @@ def hybrid_search(
     db_path: Path = DB_PATH,
     client: genai.Client | None = None,
     query_vec: np.ndarray | None = None,
+    baseline_k: int = 0,
+    policy_hashes: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run dense + FTS5 BM25 hybrid retrieval with RRF and active-topic continuity boost."""
+    """Fuse dense and FTS5 ranks. Only pass policy_hashes from this turn's DB read."""
     start = time.perf_counter()
 
-    if not query or not query.strip() or top_k <= 0 or not db_path.exists():
-        return {
-            "query": query,
-            "active_topic": active_topic,
-            "elapsed_ms": round((time.perf_counter() - start) * 1000, 2),
-            "results": [],
-        }
+    def empty():
+        return {"query": query, "active_topic": active_topic, "results": [],
+                "elapsed_ms": round((time.perf_counter() - start) * 1000, 3)}
 
-    with contextlib.closing(get_connection(db_path)) as conn:
-        table_exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
-        ).fetchone()
-        if not table_exists:
-            return {
-                "query": query,
-                "active_topic": active_topic,
-                "elapsed_ms": round((time.perf_counter() - start) * 1000, 2),
-                "results": [],
-            }
-
-        rows = conn.execute(
-            "SELECT section_id, topic, content, embedding FROM chunks"
-        ).fetchall()
-        if not rows:
-            return {
-                "query": query,
-                "active_topic": active_topic,
-                "elapsed_ms": round((time.perf_counter() - start) * 1000, 2),
-                "results": [],
-            }
-
-        if query_vec is None:
-            if client is None:
-                client = get_genai_client()
-            query_vec = embed_text(client, query.strip())
-
-        dense = _dense_ranks(query_vec, rows)
-        bm25 = _bm25_ranks(conn, _sanitize_fts_query(query))
+    if not query or not query.strip() or top_k <= 0:
+        return empty()
+    reader = _reader(db_path.absolute())
+    rows, matrix, bm25 = reader.read(_sanitize_fts_query(query), start, policy_hashes)
+    if not rows:
+        return empty()
+    # Never hold a reader transaction or lock while waiting on Gemini.
+    if query_vec is None:
+        query_vec = embed_text(client or get_genai_client(), query.strip())
+    dense = _dense_ranks(query_vec, rows, matrix)
 
     normalized_active = active_topic.strip().lower() if active_topic else None
     scored_results: list[dict[str, Any]] = []
@@ -176,6 +249,10 @@ def hybrid_search(
             }
         )
 
+    # Unboosted top-k for the baseline comparison uses the same ranks.
+    baseline = sorted(scored_results, key=lambda item: (
+        -item["rrf_score"], -item["dense_score"], item["section_id"]
+    ))[:baseline_k] if baseline_k else []
     scored_results.sort(
         key=lambda item: (-item["score"], -item["dense_score"], item["section_id"])
     )
@@ -183,8 +260,9 @@ def hybrid_search(
     return {
         "query": query,
         "active_topic": active_topic,
-        "elapsed_ms": round((time.perf_counter() - start) * 1000, 2),
+        "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
         "results": scored_results[:top_k],
+        **({"baseline_results": baseline} if baseline_k else {}),
     }
 
 

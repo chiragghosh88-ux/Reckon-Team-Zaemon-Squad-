@@ -3,33 +3,51 @@
 from __future__ import annotations
 
 import contextlib
+from collections import Counter
+import json
 import logging
+import subprocess
+import sys
+import threading
+import tempfile
+from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 try:
+    from backend.policy_pdf import MAX_PDF_BYTES, draft_from_pdf
+    from backend import config
+    from backend.access import require_admin, require_employee, session_id_for
     from backend.config import DB_PATH, POLICIES_PATH, STATIC_DIR
     from backend.engine import (
         answer_query,
+        ensure_engine_tables,
         init_engine_tables,
         invalidate_stale_cache,
         reset_session_or_all,
         run_dual_chat,
+        session_namespaces,
     )
     from backend.ingest import get_connection, ingest_policies, parse_policy_sections
 except ImportError:
+    from policy_pdf import MAX_PDF_BYTES, draft_from_pdf
+    import config
+    from access import require_admin, require_employee, session_id_for
     from config import DB_PATH, POLICIES_PATH, STATIC_DIR
     from engine import (
         answer_query,
+        ensure_engine_tables,
         init_engine_tables,
         invalidate_stale_cache,
         reset_session_or_all,
         run_dual_chat,
+        session_namespaces,
     )
     from ingest import get_connection, ingest_policies, parse_policy_sections
 
@@ -47,13 +65,31 @@ STAGE_KEYS = (
 )
 
 
+_kb_lock = threading.Lock()
+_kb_ready = None
+
+
+def _kb_stamp():
+    policy = POLICIES_PATH.stat()
+    db = DB_PATH.stat()
+    return (POLICIES_PATH, policy.st_dev, policy.st_ino, policy.st_size, policy.st_mtime_ns,
+            policy.st_ctime_ns, DB_PATH, db.st_dev, db.st_ino)
+
+
 def _ensure_kb_ready() -> None:
-    """Ensure SQLite tables exist and sync policies.md via SHA-256 delta ingestion."""
-    with contextlib.closing(get_connection(DB_PATH)) as conn, conn:
-        init_engine_tables(conn)
-    summary = ingest_policies()
-    if summary.get("embedded", 0) > 0:
-        logger.info("Synced policies into SQLite: %s", summary)
+    """Sync once per policy file revision. Ingestion verifies each section by SHA-256."""
+    global _kb_ready
+    if _kb_ready is not None and DB_PATH.exists() and _kb_stamp() == _kb_ready:
+        return
+    with _kb_lock:
+        ensure_engine_tables(DB_PATH)
+        stamp = _kb_stamp()
+        if stamp == _kb_ready:
+            return
+        summary = ingest_policies(policies_path=POLICIES_PATH, db_path=DB_PATH)
+        _kb_ready = stamp  # An edit during ingestion forces another sync next time.
+        if summary.get("embedded", 0) > 0:
+            logger.info("Synced policies into SQLite: %s", summary)
 
 
 @asynccontextmanager
@@ -69,19 +105,28 @@ app = FastAPI(title="RECKON · Cost-Efficient HR Assistant", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.middleware("http")
+async def private_api_responses(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 class ChatRequest(BaseModel):
-    session_id: str = Field(default="chiru_demo", min_length=1)
+    session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
     mode: Literal["optimized", "baseline"] = "optimized"
 
 
 class DualChatRequest(BaseModel):
-    session_id: str = Field(default="chiru_demo", min_length=1)
+    session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
 
 
 class ResetRequest(BaseModel):
-    session_id: str = Field(default="chiru_demo", min_length=1)
+    session_id: str | None = None
+    reset_session_data: bool = False
     reset_all: bool = False
     clear_cache: bool = False
 
@@ -110,9 +155,12 @@ def _format_chat_response(result: dict[str, Any]) -> dict[str, Any]:
         "routed_model": result.get("routed_model", result["model_used"]),
         "cache_hit": result["cache_hit"],
         "latency_ms": result["latency_ms"],
+        "retrieval_ms": result.get("retrieval_ms"),
+        "provider_events": result.get("provider_events", {}),
         "cost_breakdown_inr": cost_breakdown,
         "total_turn_cost_inr": costs["total_cost_inr"],
         "baseline_equivalent_cost_inr": costs["baseline_equivalent_cost_inr"],
+        "baseline_estimate_inr": costs["baseline_stages"] if result["mode"] == "optimized" else None,
         "savings_pct": costs["savings_pct"],
         "routing_reason": result["routing_reason"],
         "fallback_triggered": result["fallback_triggered"],
@@ -124,32 +172,34 @@ def _format_chat_response(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _raise_http_for_engine_error(exc: Exception) -> None:
+def _raise_http_for_engine_error(exc: Exception, events: Counter | None = None) -> None:
+    # Do not echo provider errors, URLs or credentials to clients or benchmark logs.
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (429, 503, 504) or isinstance(exc, TimeoutError):
+        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else code,
+                            detail={"message": "Gemini request failed.", "provider_events": dict(events or {})}) from exc
+    if "GEMINI_API_KEY" in str(exc):
+        raise HTTPException(status_code=400, detail="GEMINI_API_KEY is missing or invalid.") from exc
     if isinstance(exc, ValueError):
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if isinstance(exc, RuntimeError):
-        msg = str(exc)
-        status = 400 if "GEMINI_API_KEY" in msg else 500
-        raise HTTPException(status_code=status, detail=msg) from exc
-    msg = str(exc)
-    lower = msg.lower()
-    if (
-        "api_key" in lower
-        or "api key" in lower
-        or "permission_denied" in lower
-        or "unauthenticated" in lower
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid or unauthorized GEMINI_API_KEY: {msg}",
-        ) from exc
-    raise HTTPException(status_code=500, detail=f"Engine error: {msg}") from exc
+        raise HTTPException(status_code=400, detail="Invalid request or policy data.") from exc
+    raise HTTPException(status_code=500, detail={
+        "message": "Could not complete the request.", "provider_events": dict(events or {})
+    }) from exc
 
 
 @app.get("/")
-def serve_index() -> FileResponse:
+def serve_index() -> Response:
     """Serve the single-page RECKON UI."""
-    return FileResponse(STATIC_DIR / "index.html")
+    path = STATIC_DIR / "index.html"
+    if getattr(app.state, "demo", False):
+        notice = ('<div style="flex:none;text-align:center;padding:5px 8px;background:var(--amber-bg);'
+                  'color:var(--amber);font-size:12px;font-weight:600">Local demo · Gemini responses '
+                  'and embeddings simulated · Temporary policy and sessions</div>')
+        marker = '<div class="app-shell">'
+        html = path.read_text(encoding="utf-8").replace(marker, marker + notice)
+        html = html.replace("Live Dual Race", "Demo Dual Race").replace("live accuracy", "sample accuracy")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -159,37 +209,42 @@ def favicon() -> Response:
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest) -> dict[str, Any]:
+def chat(req: ChatRequest, request: Request, response: Response) -> dict[str, Any]:
     """Answer an HR reimbursement query in single mode ('optimized' or 'baseline')."""
     clean_query = req.query.strip()
     if not clean_query:
         raise HTTPException(status_code=400, detail="Query must not be empty.")
+    sid = require_employee(request, response, session_id_for(request, req.session_id), DB_PATH)
 
+    events = Counter()
     try:
         _ensure_kb_ready()
         result = answer_query(
             query=clean_query,
-            session_id=req.session_id.strip(),
-            mode=req.mode,
+            session_id=sid,
+            db_path=DB_PATH,
+            mode=req.mode, events=events,
         )
     except Exception as exc:  # noqa: BLE001
-        _raise_http_for_engine_error(exc)
+        _raise_http_for_engine_error(exc, events)
         raise
 
     return _format_chat_response(result)
 
 
 @app.post("/api/chat/dual")
-async def chat_dual(req: DualChatRequest) -> dict[str, Any]:
+async def chat_dual(req: DualChatRequest, request: Request, response: Response) -> dict[str, Any]:
     """Run both Baseline and RECKON Optimized concurrently on the exact same query."""
     clean_query = req.query.strip()
     if not clean_query:
         raise HTTPException(status_code=400, detail="Query must not be empty.")
+    sid = require_employee(request, response, session_id_for(request, req.session_id), DB_PATH)
 
     try:
         _ensure_kb_ready()
         dual = await run_dual_chat(
-            session_id=req.session_id.strip(),
+            session_id=sid,
+            db_path=DB_PATH,
             query=clean_query,
         )
     except Exception as exc:  # noqa: BLE001
@@ -207,29 +262,36 @@ async def chat_dual(req: DualChatRequest) -> dict[str, Any]:
     }
 
 
-def _build_mode_ledger_summary(conn, mode: str) -> dict[str, Any]:
-    stage_sums = ", ".join(f"COALESCE(SUM({k}), 0.0) AS {k}" for k in STAGE_KEYS)
+def _build_mode_ledger_summary(conn, mode: str, scope: tuple[str, ...]) -> dict[str, Any]:
+    session_filter = "AND session_id IN (?, ?, ?)" if scope else ""
+    # Aggregate integer 10^-8 INR units so small context and ingestion charges
+    # survive aggregation and match the precision of the per-turn amounts.
+    stage_sums = ", ".join(
+        f"COALESCE(SUM(CAST(ROUND({k} * 100000000) AS INTEGER)), 0) AS {k}"
+        for k in STAGE_KEYS
+    )
     row = conn.execute(
         f"""
         SELECT
             COUNT(*) AS turn_count,
-            COALESCE(SUM(total_cost_inr), 0.0) AS total_cost_inr,
-            COALESCE(AVG(total_cost_inr), 0.0) AS avg_cost_inr,
+            CASE WHEN COUNT(context_tokens) = COUNT(*) THEN SUM(context_tokens) END AS context_tokens,
             COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms,
             COALESCE(SUM(cache_hit), 0) AS cache_hits,
             {stage_sums}
         FROM cost_ledger
-        WHERE mode = ?
+        WHERE mode = ? {session_filter}
         """,
-        (mode,),
+        (mode, *scope),
     ).fetchone()
 
+    total = sum(row[k] for k in STAGE_KEYS) / 100_000_000
     summary: dict[str, Any] = {
         "turn_count": int(row["turn_count"]),
-        "total_cost_inr": round(float(row["total_cost_inr"]), 6),
-        "avg_cost_inr": round(float(row["avg_cost_inr"]), 6),
+        "context_tokens": row["context_tokens"],
+        "total_cost_inr": total,
+        "avg_cost_inr": round(total / row["turn_count"], 8) if row["turn_count"] else 0.0,
         "avg_latency_ms": round(float(row["avg_latency_ms"]), 2),
-        "stage_totals": {k: round(float(row[k]), 6) for k in STAGE_KEYS},
+        "stage_totals": {k: row[k] / 100_000_000 for k in STAGE_KEYS},
     }
     if mode == "optimized":
         summary["cache_hits"] = int(row["cache_hits"])
@@ -237,42 +299,57 @@ def _build_mode_ledger_summary(conn, mode: str) -> dict[str, Any]:
 
 
 @app.get("/api/ledger")
-def get_ledger(limit: int = 20) -> dict[str, Any]:
-    """Return recent cost_ledger turns, aggregate summary, and split dual_summary ledgers."""
+def get_ledger(
+    request: Request, response: Response, limit: int = 20, session_id: str | None = None
+) -> dict[str, Any]:
+    """A scoped query includes this employee's single and paired modes only."""
+    sid = session_id_for(request, session_id)
+    if sid is None:
+        require_admin(request)
+        scope = ()
+    else:
+        require_employee(request, response, sid, DB_PATH)
+        scope = session_namespaces(sid)
+
+    where = "WHERE session_id IN (?, ?, ?)" if scope else ""
     with contextlib.closing(get_connection(DB_PATH)) as conn:
         init_engine_tables(conn)
+        conn.execute("BEGIN")  # Keep all totals consistent while other turns finish.
         recent_rows = conn.execute(
-            """
+            f"""
             SELECT id, session_id, mode, query_text, model_used, cache_hit,
-                   prompt_tokens, completion_tokens, embed_tokens,
+                   prompt_tokens, completion_tokens, embed_tokens, context_tokens,
                    stage_01_ingestion, stage_02_embeddings, stage_03_vectordb,
                    stage_04_retrieval, stage_05_reranking, stage_06_context,
                    stage_07_llm, stage_08_infra, total_cost_inr,
                    baseline_equivalent_cost_inr, savings_pct, latency_ms, created_at
-            FROM cost_ledger
+            FROM cost_ledger {where}
             ORDER BY id DESC
             LIMIT ?
             """,
-            (max(1, min(limit, 200)),),
+            (*scope, max(1, min(limit, 200))),
         ).fetchall()
 
         agg = conn.execute(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_turns,
                 COALESCE(SUM(CASE WHEN mode = 'optimized' THEN 1 ELSE 0 END), 0) AS optimized_turns,
                 COALESCE(SUM(CASE WHEN mode = 'baseline' THEN 1 ELSE 0 END), 0) AS baseline_turns,
                 COALESCE(AVG(CASE WHEN mode = 'optimized' THEN total_cost_inr END), 0.0) AS avg_optimized_cost_inr,
                 COALESCE(AVG(CASE WHEN mode = 'baseline' THEN total_cost_inr END), 0.0) AS avg_baseline_cost_inr,
-                COALESCE(SUM(baseline_equivalent_cost_inr - total_cost_inr), 0.0) AS total_saved_inr,
-                COALESCE(SUM(baseline_equivalent_cost_inr), 0.0) AS sum_baseline_equiv_inr,
+                COALESCE(SUM(CASE WHEN mode = 'optimized'
+                    THEN baseline_equivalent_cost_inr - total_cost_inr END), 0.0) AS total_saved_inr,
+                COALESCE(SUM(CASE WHEN mode = 'optimized'
+                    THEN baseline_equivalent_cost_inr END), 0.0) AS sum_baseline_equiv_inr,
                 COALESCE(SUM(CASE WHEN mode = 'optimized' AND cache_hit = 1 THEN 1 ELSE 0 END), 0) AS opt_cache_hits
-            FROM cost_ledger
-            """
+            FROM cost_ledger {where}
+            """,
+            scope,
         ).fetchone()
 
-        baseline_ledger = _build_mode_ledger_summary(conn, "baseline")
-        optimized_ledger = _build_mode_ledger_summary(conn, "optimized")
+        baseline_ledger = _build_mode_ledger_summary(conn, "baseline", scope)
+        optimized_ledger = _build_mode_ledger_summary(conn, "optimized", scope)
 
     total_turns = int(agg["total_turns"])
     optimized_turns = int(agg["optimized_turns"])
@@ -292,11 +369,11 @@ def get_ledger(limit: int = 20) -> dict[str, Any]:
 
     dual_base_total = baseline_ledger["total_cost_inr"]
     dual_opt_total = optimized_ledger["total_cost_inr"]
-    if dual_base_total > 0 and dual_opt_total > 0:
-        dual_net_saved = round(dual_base_total - dual_opt_total, 6)
+    if dual_base_total > 0 and baseline_turns == optimized_turns:
+        dual_net_saved = round(dual_base_total - dual_opt_total, 8)
         dual_savings_pct = round((dual_net_saved / dual_base_total) * 100.0, 2)
     else:
-        dual_net_saved = round(total_saved, 6)
+        dual_net_saved = round(total_saved, 8)
         dual_savings_pct = overall_savings_pct
 
     return {
@@ -305,10 +382,10 @@ def get_ledger(limit: int = 20) -> dict[str, Any]:
             "total_turns": total_turns,
             "optimized_turns": optimized_turns,
             "baseline_turns": baseline_turns,
-            "avg_optimized_cost_inr": round(float(agg["avg_optimized_cost_inr"]), 6),
-            "avg_baseline_cost_inr": round(float(agg["avg_baseline_cost_inr"]), 6),
-            "total_saved_inr": round(total_saved, 6),
-            "overall_savings_pct": overall_savings_pct,
+            "avg_optimized_cost_inr": round(float(agg["avg_optimized_cost_inr"]), 8),
+            "avg_baseline_cost_inr": round(float(agg["avg_baseline_cost_inr"]), 8),
+            "total_saved_inr": dual_net_saved,
+            "overall_savings_pct": dual_savings_pct,
             "cache_hit_rate_pct": cache_hit_rate_pct,
         },
         "dual_summary": {
@@ -321,16 +398,41 @@ def get_ledger(limit: int = 20) -> dict[str, Any]:
 
 
 @app.post("/api/reset")
-def reset_session(req: ResetRequest) -> dict[str, Any]:
+def reset_session(req: ResetRequest, request: Request, response: Response) -> dict[str, Any]:
     """Reset active session namespaces or wipe all telemetry/cache tables while keeping KB chunks."""
+    sid = session_id_for(request, req.session_id)
+    if req.reset_all or req.clear_cache:
+        require_admin(request)
+    else:
+        require_employee(request, response, sid, DB_PATH)
     return reset_session_or_all(
-        session_id=req.session_id,
+        session_id=sid,
+        db_path=DB_PATH,
+        reset_session_data=req.reset_session_data,
         reset_all=req.reset_all,
         clear_cache=req.clear_cache,
     )
 
 
-@app.post("/api/policies/upload")
+@app.post("/api/policies/pdf-preview", dependencies=[Depends(require_admin)])
+async def preview_policy_pdf(request: Request) -> dict[str, str]:
+    """Return editable Markdown only. Publishing still requires the upload endpoint."""
+    if request.headers.get("content-type", "").split(";")[0].lower() != "application/pdf":
+        raise HTTPException(415, "Expected a PDF.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_PDF_BYTES:
+            raise HTTPException(413, "PDF exceeds 2 MB.")
+        data.extend(chunk)
+    sections = parse_policy_sections(POLICIES_PATH.read_text(encoding="utf-8"))
+    try:
+        draft = await run_in_threadpool(draft_from_pdf, bytes(data), [s["topic"] for s in sections])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"content": draft}
+
+
+@app.post("/api/policies/upload", dependencies=[Depends(require_admin)])
 def upload_policies(req: PolicyUploadRequest) -> dict[str, Any]:
     """Upload updated markdown policies, delta-re-embed changed sections, and evict stale cache."""
     markdown_text = req.content.strip()
@@ -344,10 +446,20 @@ def upload_policies(req: PolicyUploadRequest) -> dict[str, Any]:
         )
 
     try:
-        POLICIES_PATH.parent.mkdir(parents=True, exist_ok=True)
-        POLICIES_PATH.write_text(markdown_text + "\n", encoding="utf-8")
-        summary = ingest_policies(policies_path=POLICIES_PATH, db_path=DB_PATH)
-        evicted = invalidate_stale_cache(db_path=DB_PATH)
+        global _kb_ready
+        with _kb_lock:
+            _kb_ready = None
+            POLICIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ensure_engine_tables(DB_PATH)
+            # A failed embedding request must leave the active markdown intact.
+            # Stage beside the destination so the final rename is atomic.
+            with tempfile.TemporaryDirectory(dir=POLICIES_PATH.parent) as directory:
+                staged = Path(directory) / "policies.md"
+                staged.write_text(markdown_text + "\n", encoding="utf-8")
+                summary = ingest_policies(policies_path=staged, db_path=DB_PATH)
+                staged.replace(POLICIES_PATH)
+            evicted = invalidate_stale_cache(db_path=DB_PATH)
+            _kb_ready = _kb_stamp()
     except Exception as exc:  # noqa: BLE001
         _raise_http_for_engine_error(exc)
         raise
@@ -358,3 +470,30 @@ def upload_policies(req: PolicyUploadRequest) -> dict[str, Any]:
         "ingestion": summary,
         "stale_cache_evicted": evicted,
     }
+
+# Keep test traffic in an isolated process with its own WAL database and loopback port.
+_benchmark_lock = threading.Lock()
+
+
+@app.post("/api/benchmarks/live", dependencies=[Depends(require_admin)])
+def live_benchmark() -> dict[str, Any]:
+    """Run the fixed evaluation and load profiles. Never accept a target URL or command."""
+    if not config.GEMINI_API_KEY:
+        raise HTTPException(503, "Configure GEMINI_API_KEY on the server and restart. No requests sent.")
+    if not _benchmark_lock.acquire(blocking=False):
+        raise HTTPException(409, "A benchmark is already running.")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "tests.performance", "--live"],
+            cwd=config.ROOT_DIR, capture_output=True, text=True, timeout=600, check=True,
+        )
+        report = json.loads(result.stdout)
+        if report.get("source") != "live Gemini" or not report.get("accuracy") or not report.get("loads"):
+            raise ValueError("Unexpected benchmark source")
+        return report
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "Benchmark timed out. Some Gemini calls may have completed.") from None
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise HTTPException(502, "Benchmark failed. Check model access, quotas and server setup.") from None
+    finally:
+        _benchmark_lock.release()

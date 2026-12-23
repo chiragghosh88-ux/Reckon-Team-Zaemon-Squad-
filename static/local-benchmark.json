@@ -1,0 +1,75 @@
+{
+  "started_utc": "2026-12-23T14:02:37+00:00",
+  "source": "local WAL",
+  "accuracy": null,
+  "policy_sha256": "0d4fd18e206791296bfc1ccd0ad962df095ba24fd779697686236e65afb60128",
+  "loads": [
+    {
+      "profile": "retrieval-unique",
+      "mode": null,
+      "unique_queries": 100,
+      "concurrency": 100,
+      "completed": 100,
+      "errors": 0,
+      "error_pct": 0.0,
+      "statuses": {
+        "200": 100
+      },
+      "wall_ms": 1192.753,
+      "http_ms": {
+        "count": 100,
+        "p50": 802.726,
+        "p95": 1148.2,
+        "p99": 1179.855
+      },
+      "retrieval_ms": {
+        "count": 100,
+        "p50": 235.519,
+        "p95": 306.017,
+        "p99": 324.139
+      },
+      "provider_events": {},
+      "index": [
+        "local TF-IDF 256d + SQLite FTS5 wal + RRF"
+      ]
+    },
+    {
+      "profile": "calculator",
+      "mode": "optimized",
+      "unique_queries": 4,
+      "concurrency": 100,
+      "completed": 100,
+      "errors": 0,
+      "error_pct": 0.0,
+      "statuses": {
+        "200": 100
+      },
+      "wall_ms": 1873.528,
+      "http_ms": {
+        "count": 100,
+        "p50": 1388.198,
+        "p95": 1746.607,
+        "p99": 1868.333
+      },
+      "retrieval_ms": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null
+      },
+      "provider_events": {},
+      "models": {
+        "python_calculator": 100
+      },
+      "cache_hits": 0,
+      "avg_rate_card_inr": 0.02231882,
+      "avg_tokens": {
+        "prompt": 0,
+        "completion": 0,
+        "estimated_embed": 0
+      },
+      "avg_llm_tokens": 0,
+      "fallback_turns": 0
+    }
+  ]
+}

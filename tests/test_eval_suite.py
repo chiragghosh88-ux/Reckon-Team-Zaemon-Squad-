@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import ExitStack
 import hashlib
+import json
 import pathlib
 import re
 import sys
@@ -20,6 +23,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from backend.config import (  # noqa: E402
     BASELINE_INPUT_PER_1M,
+    GEMINI_API_KEY,
     BASELINE_MODEL,
     BASELINE_OUTPUT_PER_1M,
     LITE_MODEL,
@@ -256,7 +260,7 @@ class ReckonEvalTests(unittest.TestCase):
         db2 = pathlib.Path(self.tmp.name) / "sha.db"
 
         s1 = ingest_policies(policies_copy, db2, client=self.client)
-        self.assertEqual(s1["embedded"], 5)
+        self.assertEqual(s1["embedded"], 6)
 
         r1 = answer_query("Bengaluru hotel limit?", session_id="sha", db_path=db2, client=self.client)
         self.assertIn("6,500", r1["answer"])
@@ -266,7 +270,7 @@ class ReckonEvalTests(unittest.TestCase):
         policies_copy.write_text(updated_text, encoding="utf-8")
         s2 = ingest_policies(policies_copy, db2, client=self.client)
         self.assertEqual(s2["embedded"], 1)
-        self.assertEqual(s2["skipped"], 4)
+        self.assertEqual(s2["skipped"], 5)
 
         r2 = answer_query("Bengaluru hotel limit?", session_id="sha", db_path=db2, client=self.client)
         self.assertFalse(r2["cache_hit"])
@@ -294,6 +298,9 @@ class ReckonEvalTests(unittest.TestCase):
             sleep_fn=sleeps.append,
         )
         self.assertTrue(res["fallback_triggered"])
+        self.assertEqual(res["provider_events"]["503"], 2)
+        self.assertEqual(res["provider_events"]["retries"], 1)
+        self.assertEqual(res["provider_events"]["model_fallbacks"], 1)
         self.assertEqual(res["model_used"], LITE_MODEL)
         self.assertEqual(res["routed_model"], BASELINE_MODEL)
         self.assertEqual(len(sleeps), 1)
@@ -328,6 +335,8 @@ class ReckonEvalTests(unittest.TestCase):
             sleep_fn=lambda _: None,
         )
         self.assertFalse(res1["fallback_triggered"])
+        self.assertEqual(res1["provider_events"]["429"], 1)
+        self.assertEqual(res1["provider_events"]["secondary_switches"], 1)
         self.assertEqual(res1["model_used"], STRONG_MODEL)
 
         # If both primary and secondary return 429 on STRONG_MODEL, fall back cleanly to LITE_MODEL
@@ -478,16 +487,32 @@ class ReckonEvalTests(unittest.TestCase):
 
 def run_benchmark(live: bool = False) -> dict[str, Any]:
     """Run the 10-query Golden Evaluation Set across baseline and optimized modes."""
+    if live and not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not configured. No live benchmark requests were made.")
     client = None if live else types.SimpleNamespace(models=PolicyAwareMockModels())
-    with tempfile.TemporaryDirectory() as td:
+    counters = {mode: Counter() for mode in ("baseline", "optimized")}
+    failures = {mode: Counter() for mode in counters}
+    from backend.retrieval import close_policy_reader
+    with tempfile.TemporaryDirectory() as td, ExitStack() as cleanup:
         db = pathlib.Path(td) / "bench.db"
+        cleanup.callback(close_policy_reader, db)
         ingest_policies(POLICIES_PATH, db, client=client)
 
         results: dict[str, list[dict[str, Any]]] = {"baseline": [], "optimized": []}
         for mode in ("baseline", "optimized"):
             sid = f"bench_{mode}"
             for case in GOLDEN_BENCHMARK:
-                res = answer_query(case["query"], session_id=sid, mode=mode, db_path=db, client=client)
+                events = Counter()
+                try:
+                    res = answer_query(case["query"], session_id=sid, mode=mode, db_path=db,
+                                       client=client, events=events, dual_race=live)
+                except Exception as exc:
+                    if not live:
+                        raise
+                    failures[mode][type(exc).__name__] += 1
+                    continue
+                finally:
+                    counters[mode].update(events)
                 ans_lower = res["answer"].lower()
                 cited_topics = [s["topic"] for s in res["sources"]]
                 passed = (
@@ -503,54 +528,58 @@ def run_benchmark(live: bool = False) -> dict[str, Any]:
                         "cache_hit": res["cache_hit"],
                         "model_used": res["model_used"],
                         "prompt_tokens": res["tokens"]["prompt"],
+                        "completion_tokens": res["tokens"]["completion"],
+                        "estimated_embed_tokens": res["tokens"]["embed"],
                     }
                 )
 
-    summary = {}
-    for mode in ("baseline", "optimized"):
-        rows = results[mode]
+    summary = {"source": "live Gemini" if live else "offline mocks",
+               "pricing": "configured INR rate card, not invoiced charges"}
+    for mode, rows in results.items():
         n = len(rows)
-        acc = round(sum(1 for r in rows if r["passed"]) / n * 100.0, 1)
-        avg_cost = sum(r["cost_inr"] for r in rows) / n
-        total_cost = sum(r["cost_inr"] for r in rows)
-        avg_lat = sum(r["latency_ms"] for r in rows) / n
-        cache_rate = round(sum(1 for r in rows if r["cache_hit"]) / n * 100.0, 1)
-        avg_prompt_tok = round(sum(r["prompt_tokens"] for r in rows) / n, 1)
+        def average(field):
+            return round(sum(r[field] for r in rows) / n, 8) if n else None
+
         summary[mode] = {
-            "accuracy_pct": acc,
-            "avg_cost_inr": avg_cost,
-            "total_cost_inr": total_cost,
-            "avg_latency_ms": avg_lat,
-            "cache_hit_pct": cache_rate,
-            "avg_prompt_tokens": avg_prompt_tok,
+            "attempted": len(GOLDEN_BENCHMARK), "completed": n,
+            "error_pct": round(100 * (1 - n / len(GOLDEN_BENCHMARK)), 2),
+            "failures": dict(failures[mode]),
+            "provider_events": dict(counters[mode]),
+            "models": dict(Counter(r["model_used"] for r in rows)),
+            "accuracy_pct": round(100 * sum(r["passed"] for r in rows) / len(GOLDEN_BENCHMARK), 1),
+            "avg_cost_inr": average("cost_inr"),
+            "total_cost_inr": sum(r["cost_inr"] for r in rows) if n else None,
+            "avg_prompt_tokens": average("prompt_tokens"),
+            "avg_completion_tokens": average("completion_tokens"),
+            "avg_llm_tokens": (sum(r["prompt_tokens"] + r["completion_tokens"] for r in rows) / n
+                               if n else None),
+            "avg_estimated_embed_tokens": average("estimated_embed_tokens"),
+            "avg_latency_ms": average("latency_ms"),
+            "cache_hit_pct": round(100 * average("cache_hit"), 1) if n else None,
         }
 
-    savings_pct = round(
-        (summary["baseline"]["total_cost_inr"] - summary["optimized"]["total_cost_inr"])
-        / summary["baseline"]["total_cost_inr"]
-        * 100.0,
-        2,
-    )
-    summary["overall_savings_pct"] = savings_pct
-
-    print("\n=== RECKON 10-Query Accuracy-vs-Cost Benchmark (Slide 5 Summary) ===")
-    print(f"{'Metric':<28} {'Unoptimized Baseline':>22} {'RECKON Optimized':>22}")
-    print("-" * 74)
-    print(f"{'Policy Grounded Accuracy':<28} {summary['baseline']['accuracy_pct']:>21.1f}% {summary['optimized']['accuracy_pct']:>21.1f}%")
-    print(f"{'Avg Cost / Turn (INR)':<28} {'₹' + format(summary['baseline']['avg_cost_inr'], '.4f'):>22} {'₹' + format(summary['optimized']['avg_cost_inr'], '.4f'):>22}")
-    print(f"{'10-Turn Total Cost (INR)':<28} {'₹' + format(summary['baseline']['total_cost_inr'], '.4f'):>22} {'₹' + format(summary['optimized']['total_cost_inr'], '.4f'):>22}")
-    print(f"{'Avg Prompt Tokens / Turn':<28} {summary['baseline']['avg_prompt_tokens']:>22.1f} {summary['optimized']['avg_prompt_tokens']:>22.1f}")
-    print(f"{'Avg Latency (ms)':<28} {summary['baseline']['avg_latency_ms']:>22.2f} {summary['optimized']['avg_latency_ms']:>22.2f}")
-    print(f"{'Semantic Cache Hit Rate':<28} {summary['baseline']['cache_hit_pct']:>21.1f}% {summary['optimized']['cache_hit_pct']:>21.1f}%")
-    print(f"{'Overall Cost Savings':<28} {'0.00%':>22} {str(savings_pct) + '%':>22}")
+    base = summary["baseline"]["total_cost_inr"]
+    opt = summary["optimized"]["total_cost_inr"]
+    comparable = base and opt and not any(failures.values())
+    summary["overall_savings_pct"] = round(100 * (1 - opt / base), 2) if comparable else None
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
     return summary
 
 
 if __name__ == "__main__":
     live_flag = "--live" in sys.argv
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(ReckonEvalTests)
-    runner = unittest.TextTestRunner(verbosity=2)
-    test_result = runner.run(suite)
-    bench = run_benchmark(live=live_flag)
-    if not test_result.wasSuccessful() or bench["optimized"]["accuracy_pct"] < 100.0:
+    if live_flag and not GEMINI_API_KEY:
+        sys.exit("GEMINI_API_KEY is not configured. No live benchmark requests were made.")
+    if not live_flag:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(ReckonEvalTests)
+        if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+            sys.exit(1)
+    try:
+        bench = run_benchmark(live=live_flag)
+    except Exception as exc:
+        if not live_flag:
+            raise
+        code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        sys.exit(f"Live benchmark failed during setup ({type(exc).__name__}, status {code}).")
+    if bench["baseline"]["error_pct"] or bench["optimized"]["accuracy_pct"] < 100.0:
         sys.exit(1)
