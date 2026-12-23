@@ -293,7 +293,7 @@ class AccessTests(unittest.TestCase):
              patch.object(engine, "STRONG_MODEL", "standalone-strong"), \
              patch.object(engine, "LITE_MODEL", "standalone-lite"):
             pair = self.query(self.a, query, "dual")
-        models = {"baseline": "gemini-2.5-flash", "optimized": "gemini-2.5-flash-lite"}
+        models = {"baseline": "gemini-3.8-flash", "optimized": "gemini-3.5-flash-lite"}
         self.assertCountEqual([call.kwargs["model"] for call in calls.call_args_list], models.values())
         ledger = self.ledger(self.a)
         self.assertEqual(len(ledger["recent_turns"]), 2)
@@ -311,7 +311,7 @@ class AccessTests(unittest.TestCase):
             response = self.http.post("/api/chat/dual", headers=self.a,
                                       json={"session_id": "alice", "query": "Hotel cap in London?"})
         self.assertEqual(response.status_code, 504)
-        self.assertEqual([call.kwargs["model"] for call in calls.call_args_list], ["gemini-2.5-flash"])
+        self.assertEqual([call.kwargs["model"] for call in calls.call_args_list], ["gemini-3.8-flash"])
 
     def test_dual_race_preserves_model_routing_and_reprices_after_foreign_policy_upload(self):
         pair = self.query(self.a, "What is the monthly broadband cap?", "dual")

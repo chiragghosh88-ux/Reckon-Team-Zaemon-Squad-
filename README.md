@@ -45,7 +45,7 @@ Think of **RAG (Retrieval-Augmented Generation)** like an **open-book exam** for
    - **Conversation state** stores `active_topic`, `intent`, `city_tier`, `city`, `nights`, `meal_days`, `amount`, `pending_slot`, and `policy_version` in SQLite. Existing sessions gain the new fields on first use.
    - **Clarifying questions** ask for one missing input at a time. A correction changes the stated inputs and recomputes the total and approval from the current policy. A tier change clears a city name if it conflicts with the new tier.
    - **Semantic cache** requires matching resolved state, policy version, numbers, and negations for similar questions (`cosine >= 0.88`). Personalized trip calculations run directly in Python.
-   - **Dual Race** pairs `gemini-2.5-flash` with `gemini-2.5-flash-lite` or local Python. Paired retries keep the same model. Standalone requests retain complexity-based routing and fallback. The guardrails run before either model.
+   - **Dual Race** pairs `gemini-3.8-flash` with `gemini-3.5-flash-lite` or local Python. Paired retries keep the same model. Standalone requests retain complexity-based routing and fallback. The guardrails run before either model.
 4. **Show Answer + Estimated Cost** ([`backend/main.py`](backend/main.py) + [`static/index.html`](static/index.html))
    - FastAPI backend + single-page UI comparing Baseline vs. RECKON side-by-side in real time.
 

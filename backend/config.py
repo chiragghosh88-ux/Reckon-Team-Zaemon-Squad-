@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -41,8 +42,8 @@ GEMINI_API_KEY_SECONDARY = _env_str("GEMINI_API_KEY_SECONDARY", "")
 EMBEDDING_MODEL = _env_str("RECKON_EMBEDDING_MODEL", "gemini-embedding-001")
 EMBEDDING_DIM = _env_int("RECKON_EMBEDDING_DIM", 256)
 # Dual Race keeps a fixed pair even when standalone routing is customized.
-DUAL_BASELINE_MODEL = "gemini-2.5-flash"
-DUAL_OPTIMIZED_MODEL = "gemini-2.5-flash-lite"
+DUAL_BASELINE_MODEL = "gemini-3.8-flash"
+DUAL_OPTIMIZED_MODEL = "gemini-3.5-flash-lite"
 LITE_MODEL = _env_str("RECKON_FAST_MODEL", DUAL_OPTIMIZED_MODEL)
 STRONG_MODEL = _env_str("RECKON_REASONING_MODEL", DUAL_BASELINE_MODEL)
 BASELINE_MODEL = _env_str("RECKON_BASELINE_MODEL", STRONG_MODEL)
@@ -62,23 +63,28 @@ LLM_MAX_RETRIES = _env_int("RECKON_LLM_MAX_RETRIES", 2)
 REASONING_MAX_RETRIES = _env_int("RECKON_REASONING_MAX_RETRIES", 1)
 LLM_BASE_DELAY_SEC = _env_float("RECKON_LLM_BASE_DELAY_SEC", 0.8)
 LLM_JITTER_MAX_SEC = _env_float("RECKON_LLM_JITTER_MAX_SEC", 0.25)
-LLM_TIMEOUT_MS = _env_int("RECKON_LLM_TIMEOUT_MS", 4500)
+LLM_TIMEOUT_MS = _env_int("RECKON_LLM_TIMEOUT_MS", 25000)
 
 # Published Production Rate Card (INR, 1 USD = ₹92.94)
 USD_TO_INR = _env_float("RECKON_USD_TO_INR", 92.94)
 
-# Baseline heavy tier (gpt-4o equivalent + Pinecone + Cohere Rerank + large embed)
-BASELINE_INPUT_PER_1M = _env_float("RECKON_BASELINE_INPUT_PER_1M", 232.35)
-BASELINE_OUTPUT_PER_1M = _env_float("RECKON_BASELINE_OUTPUT_PER_1M", 929.40)
+# Standard text prices per million tokens, including billed thinking tokens.
+# https://ai.google.dev/gemini-api/docs/pricing
+# 3.8 Flash introductory rates end December 31, 2026.
+_flash_input, _flash_output = ((0.75, 3.75) if datetime.now(timezone.utc).year <= 2026
+                               else (1.50, 7.50))
+# Vector storage and reranking remain modeled baseline costs.
+BASELINE_INPUT_PER_1M = _env_float("RECKON_BASELINE_INPUT_PER_1M", _flash_input * USD_TO_INR)
+BASELINE_OUTPUT_PER_1M = _env_float("RECKON_BASELINE_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
 BASELINE_PINECONE_PER_QUERY = _env_float("RECKON_BASELINE_PINECONE_PER_QUERY", 0.001487)
 BASELINE_COHERE_RERANK_PER_SEARCH = _env_float("RECKON_BASELINE_COHERE_PER_SEARCH", 0.18588)
 BASELINE_EMBED_PER_1M = _env_float("RECKON_BASELINE_EMBED_PER_1M", 12.08)
 
-# Optimized tiers (gemini-2.5-flash-lite / gemini-2.5-flash + local SQLite RRF + DO 4GB VM)
-FAST_INPUT_PER_1M = _env_float("RECKON_FAST_INPUT_PER_1M", 13.94)
-FAST_OUTPUT_PER_1M = _env_float("RECKON_FAST_OUTPUT_PER_1M", 55.76)
-REASONING_INPUT_PER_1M = _env_float("RECKON_REASONING_INPUT_PER_1M", 69.71)
-REASONING_OUTPUT_PER_1M = _env_float("RECKON_REASONING_OUTPUT_PER_1M", 348.53)
+# Optimized tiers (gemini-3.5-flash-lite / gemini-3.8-flash + local SQLite RRF + DO 4GB VM)
+FAST_INPUT_PER_1M = _env_float("RECKON_FAST_INPUT_PER_1M", 0.30 * USD_TO_INR)
+FAST_OUTPUT_PER_1M = _env_float("RECKON_FAST_OUTPUT_PER_1M", 2.50 * USD_TO_INR)
+REASONING_INPUT_PER_1M = _env_float("RECKON_REASONING_INPUT_PER_1M", _flash_input * USD_TO_INR)
+REASONING_OUTPUT_PER_1M = _env_float("RECKON_REASONING_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
 OPTIMIZED_EMBED_PER_1M = _env_float("RECKON_OPTIMIZED_EMBED_PER_1M", 1.86)
 INFRA_PER_TURN = _env_float("RECKON_INFRA_PER_TURN", 0.02231)
 
