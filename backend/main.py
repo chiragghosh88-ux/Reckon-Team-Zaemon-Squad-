@@ -124,6 +124,7 @@ class ChatRequest(BaseModel):
 
 
 class DualChatRequest(BaseModel):
+    allow_partial: bool = False
     session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
 
@@ -141,6 +142,8 @@ class PolicyUploadRequest(BaseModel):
 
 
 def _format_chat_response(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("unavailable"):
+        return result
     costs = result["costs"]
     cost_breakdown = {k: v for k, v in costs.items() if k.startswith("stage_")}
     citations = [
@@ -247,6 +250,7 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
     try:
         _ensure_kb_ready()
         dual = await run_dual_chat(
+            allow_partial=req.allow_partial,
             session_id=sid,
             db_path=DB_PATH,
             query=clean_query,

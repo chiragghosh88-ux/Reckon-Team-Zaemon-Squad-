@@ -295,6 +295,10 @@ class AccessTests(unittest.TestCase):
             pair = self.query(self.a, query, "dual")
         models = {"baseline": "gemini-3.8-flash", "optimized": "gemini-3.5-flash-lite"}
         self.assertCountEqual([call.kwargs["model"] for call in calls.call_args_list], models.values())
+        settings = {call.kwargs["model"]: call.kwargs["config"].thinking_config
+                    for call in calls.call_args_list}
+        self.assertEqual(settings[models["baseline"]].thinking_level, "LOW")
+        self.assertIsNone(settings[models["optimized"]])
         ledger = self.ledger(self.a)
         self.assertEqual(len(ledger["recent_turns"]), 2)
         for mode, model in models.items():
@@ -303,6 +307,21 @@ class AccessTests(unittest.TestCase):
             row, = [r for r in ledger["recent_turns"] if r["mode"] == mode]
             self.assertEqual(row["model_used"], model)
             self.assertEqual(ledger["dual_summary"][mode + "_ledger"]["turn_count"], 1)
+
+    def test_interactive_dual_preserves_calculation_during_quota_error(self):
+        with patch.object(self.models, "generate_content", side_effect=RuntimeError("429 RESOURCE_EXHAUSTED")), \
+             patch.object(engine, "REASONING_MAX_RETRIES", 0):
+            for query, expected in [("London 2 nights and 3 meal days", 41000), ("Actually 1 night", 25000)]:
+                response = self.http.post("/api/chat/dual", headers=self.a,
+                    json={"session_id": "alice", "query": query, "allow_partial": True})
+                self.assertEqual(response.status_code, 200, response.text)
+                pair = response.json()
+                self.assertTrue(pair["baseline"]["unavailable"])
+                self.assertIn("rate limit", pair["baseline"]["answer"])
+                self.assertEqual(pair["optimized"]["state"]["amount"], expected)
+                self.assertIsNone(pair["savings_pct"])
+                self.assertIsNone(pair["delta_inr"])
+        self.assertEqual(len(self.ledger(self.a)["recent_turns"]), 2)
 
     def test_dual_baseline_timeout_never_switches_to_lite(self):
         # Hotel caps use Python on the optimized side, so all generation calls are baseline.

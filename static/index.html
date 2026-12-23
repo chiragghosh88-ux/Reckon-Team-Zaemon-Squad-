@@ -1452,6 +1452,7 @@
             <span>${bPrompt} prompt / ${bTotalTok} total tok</span>
           </div>
         `;
+        if (baselineCompare.unavailable) baseCol.querySelector(".dual-col-stats").textContent = "No response";
         const baseAns = document.createElement("div");
         baseAns.className = "dual-answer";
         baseAns.innerHTML = renderMarkdown(baselineCompare.answer);
@@ -1484,6 +1485,7 @@
             <span>${oPrompt} prompt / ${oTotalTok} total tok</span>
           </div>
         `;
+        if (primary.unavailable) optCol.querySelector(".dual-col-stats").textContent = "No response";
         const optAns = document.createElement("div");
         optAns.className = "dual-answer";
         optAns.innerHTML = renderMarkdown(primary.answer);
@@ -1503,6 +1505,9 @@
           <span class="num">${change} ${fmtMicro(Math.abs(dualSavings.delta_inr))} (${percent}% ${more ? "higher" : "cheaper"})</span>
           <span class="num">Prompt tokens: ${bPrompt} → ${oPrompt}</span>
         `;
+        if (baselineCompare.unavailable || primary.unavailable) {
+          savingsBar.textContent = "Incomplete comparison · Only completed responses are recorded. Savings unavailable.";
+        }
         card.appendChild(savingsBar);
       } else {
         const isBase = primary.mode === "baseline";
@@ -1616,18 +1621,18 @@
 
       try {
         if (currentMode === "dual") {
-          const data = await fetchJson("/api/chat/dual", { query: clean });
+          const data = await fetchJson("/api/chat/dual", { query: clean, allow_partial: true });
           removeLoadingCard();
           appendAssistantCard(data.optimized, data.baseline, {
             delta_inr: data.delta_inr,
             savings_pct: data.savings_pct,
           });
-          updateStatePills(data.optimized?.state);
+          if (data.optimized?.state) updateStatePills(data.optimized.state);
           activeTurnData = {
             baseContext: data.baseline?.tokens?.context,
             optContext: data.optimized?.tokens?.context,
-            baselineStages: data.baseline?.cost_breakdown_inr || {},
-            optimizedStages: data.optimized?.cost_breakdown_inr || {},
+            baselineStages: data.baseline?.cost_breakdown_inr || null,
+            optimizedStages: data.optimized?.cost_breakdown_inr || null,
             baseTotal: safeNum(data.baseline?.total_turn_cost_inr),
             optTotal: safeNum(data.optimized?.total_turn_cost_inr),
           };

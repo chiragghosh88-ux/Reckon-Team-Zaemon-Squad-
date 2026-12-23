@@ -724,6 +724,10 @@ def _call_generate_with_timeout(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             temperature=0.1,
+            # Limit extra reasoning on short policy questions. Flash-Lite already
+            # defaults to minimal and other standalone models may not support this.
+            thinking_config=(types.ThinkingConfig(thinking_level="LOW")
+                             if target_model == DUAL_BASELINE_MODEL else None),
             http_options=types.HttpOptions(timeout=server_timeout_ms),
         ),
     )
@@ -1636,6 +1640,7 @@ async def run_dual_chat(
     db_path: Path = DB_PATH,
     client: genai.Client | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
+    allow_partial: bool = False,
 ) -> dict[str, Any]:
     """Run baseline and optimized pipelines concurrently in isolated session namespaces."""
     ensure_engine_tables(db_path)
@@ -1677,7 +1682,23 @@ async def run_dual_chat(
         embed_query=paired_embed,
         dual_race=True,
     )
-    baseline_res, optimized_res = await asyncio.gather(baseline_task, optimized_task)
+    pair = await asyncio.gather(baseline_task, optimized_task, return_exceptions=True)
+    failures = [item for item in pair if isinstance(item, BaseException)]
+    if failures:
+        error = failures[0]
+        if (not allow_partial or len(failures) != 1 or not isinstance(error, Exception)
+                or not _is_retryable_genai_error(error)):
+            raise error
+        # Keep completed work visible without pricing a response that never arrived.
+        missing = {"unavailable": True,
+                   "model_used": DUAL_BASELINE_MODEL if pair[0] is error else DUAL_OPTIMIZED_MODEL,
+                   "answer": ("Gemini rate limit reached. Please try again later."
+                              if _is_quota_429_error(error) else "Gemini temporarily unavailable. Please retry.")}
+        return {"session_id": session_id, "query": query.strip(),
+                "baseline": missing if pair[0] is error else pair[0],
+                "optimized": missing if pair[1] is error else pair[1],
+                "delta_inr": None, "delta_latency_ms": None, "savings_pct": None}
+    baseline_res, optimized_res = pair
 
     base_cost = float(baseline_res["costs"]["total_cost_inr"])
     opt_cost = float(optimized_res["costs"]["total_cost_inr"])
