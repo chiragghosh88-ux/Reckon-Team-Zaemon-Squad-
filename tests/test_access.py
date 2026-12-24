@@ -103,7 +103,7 @@ class AccessTests(unittest.TestCase):
 
     def test_interleaved_state_history_and_reimbursement_totals(self):
         a1 = self.query(self.a, "3 hotel nights and 4 meal days")
-        b1 = self.query(self.b, "1 night in Pune plus 2 meal days")
+        b1 = self.query(self.b, "1 night in Jaipur plus 2 meal days")
         self.assertEqual(a1["state"]["pending_slot"], "city_tier")
         self.assertEqual(b1["state"]["amount"], 6400)
         a2 = self.query(self.a, "Bengaluru")
@@ -117,7 +117,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(engine.get_session_state("bob", self.db), b2["state"])
         for sid, first, last, one, two in [
             ("alice", "3 hotel nights and 4 meal days", "Bengaluru", a1, a2),
-            ("bob", "1 night in Pune plus 2 meal days", "Actually make it 2 nights", b1, b2),
+            ("bob", "1 night in Jaipur plus 2 meal days", "Actually make it 2 nights", b1, b2),
         ]:
             self.assertEqual(self.history(sid), [
                 ("user", first), ("assistant", one["answer"]), ("user", last), ("assistant", two["answer"])
@@ -125,7 +125,7 @@ class AccessTests(unittest.TestCase):
 
     def test_baseline_prompt_replays_only_its_own_history(self):
         self.query(self.a, "My first question about a Delhi hotel", "baseline")
-        self.query(self.b, "My other question about a Pune hotel", "baseline")
+        self.query(self.b, "My other question about a Jaipur hotel", "baseline")
         with patch.object(self.models, "generate_content", wraps=self.models.generate_content) as generate:
             self.query(self.a, "And what about meals?", "baseline")
         prompt = generate.call_args.kwargs["contents"]
@@ -137,12 +137,12 @@ class AccessTests(unittest.TestCase):
     def test_scoped_ledger_includes_both_dual_modes_only_for_owner(self):
         first = self.query(self.a, "Bengaluru hotel limit?")
         pair = self.query(self.a, "Two nights in Delhi", "dual")
-        self.query(self.b, "Pune hotel limit?", "dual")
+        self.query(self.b, "Jaipur hotel limit?", "dual")
         self.query(self.b, "What about three nights?", "dual")
         data = self.ledger(self.a)
         self.assertEqual(data["summary"]["total_turns"], 3)
         self.assertEqual({r["session_id"] for r in data["recent_turns"]}, set(engine.session_namespaces("alice")))
-        self.assertNotIn("Pune", str(data))
+        self.assertNotIn("Jaipur", str(data))
         self.assertEqual(data["dual_summary"]["baseline_ledger"]["turn_count"], 1)
         opt = data["dual_summary"]["optimized_ledger"]
         self.assertEqual(opt["turn_count"], 2)
@@ -163,7 +163,7 @@ class AccessTests(unittest.TestCase):
         for headers in (self.a, self.b):
             self.assertFalse(self.query(headers, q)["cache_hit"])
             self.assertTrue(self.query(headers, q)["cache_hit"])
-            self.query(headers, "2 hotel nights in Pune", "dual")
+            self.query(headers, "2 hotel nights in Jaipur", "dual")
         other_before = self.ledger(self.b)
         response = self.http.post("/api/reset", headers=self.a, json={
             "session_id": "alice", "reset_session_data": True,
@@ -214,7 +214,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(self.http.post("/api/reset", json={}).status_code, 400)
         self.assertEqual(self.http.get("/api/ledger?session_id=bob", headers=self.a).status_code, 400)
         self.assertEqual(self.http.post("/api/chat", headers=self.a,
-                         json={"session_id": "bob", "query": "Pune hotel?"}).status_code, 400)
+                         json={"session_id": "bob", "query": "Jaipur hotel?"}).status_code, 400)
         self.assertEqual(self.ledger(self.admin)["summary"]["total_turns"], 0)
 
     def test_pre_upgrade_sessions_are_never_assigned_to_new_clients(self):

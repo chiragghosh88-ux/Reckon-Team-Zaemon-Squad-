@@ -1025,6 +1025,9 @@
           <label>Active employees<input type="number" id="employees" min="1" max="10000000" value="100" required></label>
           <label>Monthly baseline spend (₹)<input type="number" id="spend" min="0" max="1000000000000" step="0.01" value="5000" required></label>
         </div>
+        <label id="assumption-field">Assumed cost reduction (%)
+          <input type="number" id="assumption" min="0" max="100" step="any" value="50" required aria-describedby="projection-note">
+        </label>
         <p id="projection-note"></p>
         <dl id="projection" aria-live="polite">
           <div><dt>Gross monthly savings</dt><dd id="gross">—</dd></div>
@@ -1208,11 +1211,16 @@
       const spend = el("spend");
       const plan = el("pricing").querySelector("input[name=plan]:checked");
       const fee = people.validity.valid ? people.valueAsNumber * Number(plan.value) : null;
-      const valid = fee !== null && spend.validity.valid;
-      const gross = valid && projectionRate !== null ? spend.valueAsNumber * projectionRate : null;
+      const assumed = projectionRate === null;
+      const input = el("assumption");
+      el("assumption-field").hidden = !assumed;
+      input.disabled = !assumed;
+      const rate = assumed ? input.valueAsNumber / 100 : projectionRate;
+      const valid = fee !== null && spend.validity.valid && (!assumed || input.validity.valid);
+      const gross = valid ? spend.valueAsNumber * rate : null;
       const net = gross === null ? null : gross - fee;
-      el("projection-note").textContent = !valid ? "Enter a positive employee count and a valid monthly spend."
-        : projectionRate === null ? "Run Dual Race and select Current Turn to get a comparable cost reduction."
+      el("projection-note").textContent = !valid ? "Check employees, spend and any assumed rate (0–100%)."
+        : assumed ? "Illustrative estimate using " + input.valueAsNumber + "% because this view has no comparable costs. A complete Dual Race uses its ledger rate."
         : el("scope-caption").textContent + " · " + el("base-label").textContent +
           " · " + el("kpi-reduction").textContent + " cost reduction applied to monthly spend.";
       for (const [id, value] of Object.entries({gross, fee, net})) {

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 if __package__:
-    from .config import METRO_CITIES, TIER2_CITIES
+    from .config import CITY_ALIASES, METRO_CITIES, NCR_CITIES, TIER2_CITIES
 else:
-    from config import METRO_CITIES, TIER2_CITIES
+    from config import CITY_ALIASES, METRO_CITIES, NCR_CITIES, TIER2_CITIES
 
 
 STATE_COLUMNS = {
@@ -23,7 +23,7 @@ APPROVALS = "Approvals & Payout"
 TRAVEL_INTENTS = {"hotel_limit", "hotel_total", "meal_limit", "calculate_trip_limit"}
 QUESTIONS = {
     "city": "Which overseas city are you travelling to? Hotel caps vary by destination.",
-    "city_tier": "Which city are you travelling to? You can also say Metro or Tier-2.",
+    "city_tier": "Which city are you travelling to? Reply with a city name, Tier-1 (Metro) or Tier-2.",
     "nights": "How many nights will you stay at the hotel?",
     "meal_days": "How many days of eligible meals should I include? Say 0 for no meals.",
     "amount": "What is the claim amount in rupees?",
@@ -35,8 +35,9 @@ _NUMBERS = (
     "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
 ).split()
 _COUNT = r"(?:\d{1,4}|" + "|".join(_NUMBERS) + r")"
+_TIER1 = r"\btier[\s‐‑–-]?(?:1|one|i)\b"
 _TIER2 = r"\btier[\s‐‑–-]?(?:2|two|ii)\b"
-_CITIES = {city: "Metro" for city in METRO_CITIES} | {city: "Tier-2" for city in TIER2_CITIES}
+_CITIES = {city: "Metro" for city in METRO_CITIES + NCR_CITIES} | {city: "Tier-2" for city in TIER2_CITIES}
 _FOREIGN = re.compile(r"\b(?:international|foreign|overseas|abroad|outside india)\b")
 _FOREIGN_CITIES = (
     "london", "paris", "new york", "tokyo", "singapore", "dubai", "abu dhabi",
@@ -44,6 +45,7 @@ _FOREIGN_CITIES = (
     "hong kong", "san francisco", "los angeles", "toronto", "boston", "chicago",
     "zurich", "kuala lumpur", "rome", "doha", "madrid", "bali", "shanghai",
 )
+_CITIES.update({alias: _CITIES[name] for alias, name in CITY_ALIASES.items()})
 _CITIES.update(dict.fromkeys(_FOREIGN_CITIES, "International"))
 _CITY_PATTERN = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(_CITIES, key=len, reverse=True))) + r")\b")
 _MONEY = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*(?:\.\d{1,2})?)(?!\d|\.\d)")
@@ -51,22 +53,23 @@ _PLAIN_AMOUNT = re.compile(r"(?<![\w.-])\d[\d,]*(?:\.\d{1,2})?(?!\w|\.\d)")
 
 
 def _location(text: str) -> tuple[str | None, str | None]:
-    text = re.sub(r"\bnot\s+(?:metro|tier[\s-]?2)\b", "", text)
+    text = re.sub(rf"\bnot\s+(?:metro|{_TIER1}|{_TIER2})\b", "", text)
     # In "change city from Mumbai to Pune" only the destination is a new input.
-    origin = re.search(rf"\bfrom\s+(?:{_CITY_PATTERN.pattern}|{_TIER2}|metro)\s+to\s+", text)
+    origin = re.search(rf"\bfrom\s+(?:{_CITY_PATTERN.pattern}|{_TIER2}|{_TIER1}|metro)\s+to\s+", text)
     if origin:
         text = text[origin.end():]
     match = _CITY_PATTERN.search(text)
     city = match.group() if match else None
+    if city:
+        city = CITY_ALIASES.get(city, city)
+        return ("NCR" if city == "ncr" else city.title()), _CITIES[city]
     if re.search(_TIER2, text):
         tier = "Tier-2"
-    elif re.search(r"\bmetro\b(?!\s+pass)", text):
+    elif re.search(_TIER1, text) or re.search(r"\bmetro\b(?!\s+pass)", text):
         tier = "Metro"
     else:
         tier = _CITIES.get(city)
-    if not city or _CITIES[city] != tier:
-        return None, tier
-    return {"bangalore": "Bengaluru", "ncr": "NCR"}.get(city, city.title()), tier
+    return None, tier
 
 
 def _extract_amount(text: str, *, allow_small: bool = False) -> float | None:
@@ -75,7 +78,7 @@ def _extract_amount(text: str, *, allow_small: bool = False) -> float | None:
         token = money[1]
     else:
         cleaned = re.sub(r"\b\d+\s+(?:(?:hotel|meal) )?(?:days?|nights?)\b", "", text)
-        token = _PLAIN_AMOUNT.search(re.sub(_TIER2, "", cleaned))
+        token = _PLAIN_AMOUNT.search(re.sub(rf"{_TIER1}|{_TIER2}", "", cleaned))
         if not token:
             return None
         token = token.group()
@@ -161,6 +164,7 @@ def _trip_location(text: str, pending: str | None, overseas: bool) -> tuple[str 
 
 def _travel_inputs(text: str, pending: str | None, overseas: bool) -> _TravelInputs:
     city, tier = _trip_location(text, pending, overseas)
+    text = re.sub(rf"{_TIER1}|{_TIER2}", "", text)
     nights = _quantity(text, r"(?:hotel )?nights?")
     days = _quantity(text, r"(?:eligible )?(?:meals?|per[- ]diem) days?")
     if days is None:
@@ -270,6 +274,14 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
             state.update(active_topic=topic, intent=intent)
             return state
 
+    if (re.search(r"\b(?:cities|city list)\b", text) and
+            re.search(rf"{_TIER1}|{_TIER2}|\bmetro\b|\btiers?\b", text)):
+        first = bool(re.search(rf"{_TIER1}|\bmetro\b", text))
+        second = bool(re.search(_TIER2, text))
+        requested = None if first == second else ("Metro" if first else "Tier-2")
+        state.update(active_topic=TRAVEL, intent="city_list", city_tier=requested)
+        return state
+
     correction = bool(re.search(r"\b(?:actually|instead|change|make|meant|sorry|what about|what if)\b", text))
     followup = bool(re.search(r"\b(?:that|it|this|those|what about|and|what if)\b", text))
     foreign = tier == "International" or (overseas and not tier)
@@ -315,7 +327,7 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
             state.update(city=city, city_tier=tier)
     elif (hotel or tier or pending == "city_tier") and (
         re.search(r"\b(?:compare|versus|vs|both tiers|show both)\b", text)
-        or (re.search(_TIER2, text) and "metro" in text and "not" not in text)
+        or (re.search(_TIER2, text) and ("metro" in text or re.search(_TIER1, text)) and "not" not in text)
     ):
         state.update(active_topic=TRAVEL, intent="compare_tiers")
     elif _MONEY.search(text) and (hotel or meals or travel):
@@ -323,6 +335,8 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
                      city_tier=tier or prev.get("city_tier"), nights=nights, meal_days=days)
     elif (
         hotel or meals or nights is not None or inputs.trip
+        or (tier and text.strip(" .!?") in _CITIES)
+        or (tier and re.fullmatch(rf"(?:{_TIER1}|{_TIER2}|metro)[ .!?]*", text))
         or (travel and (tier or pending or days is not None or inputs.total or correction))
     ):
         return _trip_turn(prev if travel else {}, text, inputs, version)

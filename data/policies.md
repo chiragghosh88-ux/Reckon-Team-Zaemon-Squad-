@@ -1,7 +1,7 @@
 # RECKON HR Reimbursement Policies
 
 ## Domestic Travel & Stay
-Metro cities (Bengaluru, Mumbai, Delhi) hotel cap ₹6,500/night; Tier-2 cities ₹4,000/night; daily meals ₹1,200/day (alcohol strictly excluded).
+Metro cities (Tier-1: Ahmedabad, Bengaluru, Chennai, Delhi NCR, Hyderabad, Kolkata, Mumbai, Pune) hotel cap ₹6,500/night; Tier-2 cities ₹4,000/night; daily meals ₹1,200/day (alcohol strictly excluded). Kolkatta and Calcutta mean Kolkata. Bangalore means Bengaluru. Delhi NCR includes Delhi, Gurugram, Noida, Ghaziabad and Faridabad. Tier-2 examples include Jaipur, Lucknow, Kochi, Indore, Patna and Surat. Ask for the tier if the city is unknown.
 
 ## Remote & Home Desk
 Ergonomic home-desk setup ₹18,000 (once every 24 months); broadband ₹1,200/month; requires manager sign-off above ₹7,500.

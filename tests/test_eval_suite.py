@@ -446,7 +446,7 @@ class ReckonEvalTests(unittest.TestCase):
         self.assertIn("finance", h["answer"].lower())
 
         # 2) Hotel only (Tier-2 city)
-        t2 = answer_query("2 nights in Pune hotel", session_id="calc2", db_path=self.db_path, client=self.client)
+        t2 = answer_query("2 nights in Jaipur hotel", session_id="calc2", db_path=self.db_path, client=self.client)
         self.assertEqual(t2["model_used"], "python_calculator")
         self.assertIn("8,000", t2["answer"])
         self.assertIn("manager", t2["answer"].lower())

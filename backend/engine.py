@@ -38,6 +38,7 @@ try:
         DB_PATH,
         DUAL_BASELINE_MODEL,
         DUAL_BACKUP_MODEL,
+        METRO_CITIES, TIER2_CITIES,
         BACKUP_INPUT_PER_1M,
         BACKUP_OUTPUT_PER_1M,
         DUAL_OPTIMIZED_MODEL,
@@ -86,6 +87,7 @@ except ImportError:
         DB_PATH,
         DUAL_BASELINE_MODEL,
         DUAL_BACKUP_MODEL,
+        METRO_CITIES, TIER2_CITIES,
         BACKUP_INPUT_PER_1M,
         BACKUP_OUTPUT_PER_1M,
         DUAL_OPTIMIZED_MODEL,
@@ -511,6 +513,15 @@ def _local_answer(
         "Metro": r"Metro cities [^;]*?hotel cap ₹([\d,]+)/night",
         "Tier-2": r"Tier-2 cities ₹([\d,]+)/night",
     }
+    if intent == "city_list":
+        metro, tier2 = (_rule_value(travel, p) for p in rates.values())
+        names = ", ".join(c.title() for c in METRO_CITIES)
+        towns = ", ".join(c.title() for c in TIER2_CITIES)
+        lists = {
+            "Metro": f"**Tier-1 (Metro) · ₹{metro:,}/night**\n{names}. Delhi includes NCR.",
+            "Tier-2": f"**Tier-2 · ₹{tier2:,}/night**\n{towns}.",
+        }
+        return lists.get(state["city_tier"], "\n\n".join(lists.values())), [travel]
     if intent == "compare_tiers":
         metro, tier2 = (_rule_value(travel, p) for p in rates.values())
         return f"**Nightly hotel caps**\n- Metro ₹{metro:,}\n- Tier-2 ₹{tier2:,}", [travel]
@@ -525,6 +536,8 @@ def _local_answer(
         tier = state["city"]
     else:
         nightly = _rule_value(travel, rates[tier])
+        band = "Tier-1 (Metro)" if tier == "Metro" else tier
+        tier = f"{state['city']} · {band}" if state.get("city") else band
     if intent == "hotel_limit":
         return f"**Your {tier} hotel limit is ₹{nightly:,} per night.**", [travel]
 
@@ -1386,9 +1399,19 @@ def answer_query(
             query_vec=query_vec, policy_hashes=current_hashes,
         )
         chunks = retrieval["results"]
+        new_state = resolve_turn(prev_state, clean_query, version)
+        domestic = new_state["active_topic"] == TRAVEL
+        if domestic and not any(c["topic"] == TRAVEL for c in chunks):
+            with contextlib.closing(get_connection(db_path)) as conn:
+                try:
+                    chunks = [_section(conn, TRAVEL), *chunks][:BASELINE_TOP_K]
+                except ValueError:
+                    pass  # A replacement policy may omit domestic travel.
         # Current Question already carries this turn, so replay only earlier turns.
         baseline_model = DUAL_BASELINE_MODEL if dual_race else BASELINE_MODEL
         sys_prompt, user_prompt = _build_baseline_prompt(clean_query, prior_history, chunks)
+        if domestic and new_state["city_tier"] in ("Metro", "Tier-2"):
+            sys_prompt += f"\nResolved domestic destination tier for this turn: {new_state['city_tier']}."
         context_tokens = _estimate_tokens(_history_text(prior_history) + clean_query)
 
         answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
@@ -1405,8 +1428,6 @@ def answer_query(
         )
 
         resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
-        # Keep baseline generation and transcript replay independent of optimized decisions.
-        new_state = resolve_turn(prev_state, clean_query, version)
         new_state["active_topic"] = new_state["active_topic"] or resolved_topic
         new_state["pending_slot"] = None
         costs = _calculate_stage_costs(
@@ -1485,10 +1506,10 @@ def answer_query(
     intent = new_state["intent"]
     pending = new_state["pending_slot"]
     local = calculation is not None or intent in TRAVEL_INTENTS | {
-        "claim_approval", "compare_tiers", "learning_vp", "commute_bill", "international_rules",
+        "claim_approval", "compare_tiers", "city_list", "learning_vp", "commute_bill", "international_rules",
     }
     # Recalculate monetary decisions. Only reuse exact repeats of deterministic FAQs.
-    lookup = intent in {"hotel_limit", "compare_tiers", "international_rules"} or (
+    lookup = intent in {"hotel_limit", "compare_tiers", "city_list", "international_rules"} or (
         intent == "meal_limit" and new_state["meal_days"] is None
     )
     cacheable = not pending and (not local or lookup)

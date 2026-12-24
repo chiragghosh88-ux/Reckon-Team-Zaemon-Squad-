@@ -279,7 +279,7 @@ class ConversationTests(unittest.TestCase):
                 ("actually make it 2 nights", dict(nights=2, amount=17800), "Manager"),
                 ("change city to Tier 2", dict(city=None, city_tier="Tier-2", amount=12800), "Manager"),
                 ("change meal days to 2", dict(meal_days=2, amount=10400), "Manager"),
-                ("Actually make it Pune", dict(city="Pune"), "Manager"),
+                ("Actually make it Jaipur", dict(city="Jaipur"), "Manager"),
                 ("change nights to 5", dict(nights=5, amount=22400), "Finance"),
                 ("Who approves it?", {}, "Finance"),
                 ("no meals", dict(meal_days=0, amount=20000), "Manager"),
@@ -300,9 +300,9 @@ class ConversationTests(unittest.TestCase):
         self.ask("3 hotel nights and 4 meal days in Mumbai")
         for message, city, nights, days, amount in [
             ("Change from 3 nights to 2", "Mumbai", 2, 4, 17800),
-            ("Change the city from Mumbai to Pune", "Pune", 2, 4, 12800),
-            ("Change meal days from 4 to 1", "Pune", 2, 1, 9200),
-            ("Change from 1 meal day to 3 meal days", "Pune", 2, 3, 11600),
+            ("Change the city from Mumbai to Jaipur", "Jaipur", 2, 4, 12800),
+            ("Change meal days from 4 to 1", "Jaipur", 2, 1, 9200),
+            ("Change from 1 meal day to 3 meal days", "Jaipur", 2, 3, 11600),
         ]:
             with self.subTest(message=message):
                 state = self.ask(message)["session_state"]
@@ -310,7 +310,7 @@ class ConversationTests(unittest.TestCase):
                                  (city, nights, days, amount))
 
     def test_trip_approval_exactly_at_limit_then_above(self):
-        start = self.ask("5 hotel nights in Pune and 0 meal days")
+        start = self.ask("5 hotel nights in Jaipur and 0 meal days")
         self.assertEqual(start["session_state"]["amount"], 20000)
         self.assertIn("Manager approval", start["answer"])
         increase = self.ask("Actually one meal day")
@@ -318,6 +318,29 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("Finance approval", increase["answer"])
         self.assertEqual(increase["session_state"]["nights"], 5)
         self.assertIn("Manager approval", self.ask("0 meal days")["answer"])
+
+    def test_domestic_cities_and_spelling(self):
+        for name in ("Mumbai", "Chennai", "Kolkata", "Kolkatta", "Calcutta", "Hyderabad", "Pune",
+                     "Ahmedabad", "Delhi", "Bengaluru", "Bangalore", "Tier 1", "Tier-I", "Noida"):
+            with self.subTest(name=name):
+                self.ask("What is my hotel limit?", name.replace(" ", ""))
+                reply = self.ask(name, name.replace(" ", ""))
+                self.assertIn("6,500", reply["answer"])
+                self.assertEqual(reply["session_state"]["city_tier"], "Metro")
+                self.assertIsNone(reply["session_state"]["pending_slot"])
+        self.assertIn("Kolkata", self.ask("Kolkatta")["answer"])
+        self.assertIn("4,000", self.ask("Lucknow")["answer"])
+        self.assertIn("6,500", self.ask("Chennai")["answer"])
+        cities = self.ask("List Tier 1 cities")["answer"]
+        self.assertIn("Ahmedabad", cities)
+        self.assertNotIn("Jaipur", cities)
+        self.assertIn("Jaipur", self.ask("List Tier 2 cities")["answer"])
+
+    def test_city_only_correction_keeps_trip_counts(self):
+        self.ask("Hotel in Delhi for 2 nights and 3 meal days")
+        for city, total in [("Kolkatta", 16600), ("Jaipur", 11600), ("Chennai", 16600)]:
+            state = self.ask(city)["session_state"]
+            self.assertEqual((state["nights"], state["meal_days"], state["amount"]), (2, 3, total))
 
     def test_bare_tier_reply_gives_only_the_matching_limit(self):
         self.ask("What is my hotel limit?")

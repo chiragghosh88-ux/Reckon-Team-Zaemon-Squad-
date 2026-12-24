@@ -98,19 +98,31 @@ STAGE_04_LOCAL_RETRIEVAL_PER_QUERY = _env_float("RECKON_LOCAL_RETRIEVAL_PER_QUER
 BASELINE_CONTEXT_PER_1K_TOKENS = _env_float("RECKON_BASELINE_CONTEXT_PER_1K_TOKENS", 0.0035)
 OPTIMIZED_CONTEXT_PER_1K_TOKENS = _env_float("RECKON_OPTIMIZED_CONTEXT_PER_1K_TOKENS", 0.0008)
 
-# Policy City-Tier Vocabulary (mirrors data/policies.md Metro cities)
-METRO_CITIES: tuple[str, ...] = ("bengaluru", "bangalore", "mumbai", "delhi", "new delhi", "ncr")
-TIER2_CITIES: tuple[str, ...] = (
-    "pune",
-    "jaipur",
-    "ahmedabad",
-    "kochi",
-    "chandigarh",
-    "indore",
-    "lucknow",
-    "surat",
-    "nagpur",
-    "bhopal",
-    "coimbatore",
-    "visakhapatnam",
-)
+# RECKON domestic travel bands use the eight X-class centres and Delhi NCR.
+METRO_CITIES = ("ahmedabad", "bengaluru", "chennai", "delhi", "hyderabad", "kolkata", "mumbai", "pune")
+NCR_CITIES = ("ncr", "gurugram", "faridabad", "ghaziabad", "noida", "greater noida")
+TIER2_CITIES = tuple("""
+agra ajmer aligarh amravati amritsar asansol aurangabad bareilly belagavi bhavnagar
+bhilai bhiwandi bhopal bhubaneswar bikaner bokaro chandigarh coimbatore cuttack
+dehradun dhanbad dharwad durg durgapur erode firozabad gorakhpur guntur guwahati
+gwalior hubballi indore jabalpur jaipur jalandhar jammu jamnagar jamshedpur jhansi
+jodhpur kalaburagi kannur kanpur kochi kolhapur kollam kota kozhikode lucknow
+ludhiana madurai malappuram malegaon mangaluru meerut moradabad mysuru nagpur
+nanded nashik nellore patna prayagraj puducherry raipur rajkot ranchi rourkela
+saharanpur salem sangli siliguri solapur srinagar surat thiruvananthapuram thrissur
+tiruchirappalli tiruppur udaipur ujjain vadodara varanasi vasai vijayawada
+virar visakhapatnam warangal
+""".split())
+CITY_ALIASES = {
+    "new delhi": "delhi", "delhi ncr": "delhi", "gurgaon": "gurugram",
+    "bangalore": "bengaluru", "banglore": "bengaluru", "bengalore": "bengaluru",
+    "kolkatta": "kolkata", "kalkatta": "kolkata", "calcutta": "kolkata", "kolkotta": "kolkata",
+    "madras": "chennai", "chenai": "chennai", "chennaii": "chennai",
+    "bombay": "mumbai", "poona": "pune", "ahmadabad": "ahmedabad", "ahemdabad": "ahmedabad",
+    "hydrabad": "hyderabad", "hyderbad": "hyderabad", "secunderabad": "hyderabad",
+    "cochin": "kochi", "vizag": "visakhapatnam", "mysore": "mysuru", "mangalore": "mangaluru",
+    "trivandrum": "thiruvananthapuram", "trichy": "tiruchirappalli", "calicut": "kozhikode",
+    "baroda": "vadodara", "pondicherry": "puducherry", "allahabad": "prayagraj",
+    "nasik": "nashik", "belgaum": "belagavi", "hubli": "hubballi", "gulbarga": "kalaburagi",
+    "banaras": "varanasi", "raurkela": "rourkela", "chhatrapati sambhajinagar": "aurangabad",
+}

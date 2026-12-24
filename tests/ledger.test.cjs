@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const html = fs.readFileSync(path.join(__dirname, "..", "static", "index.html"), "utf8");
 const script = html.match(/<script>([\s\S]+?)<\/script>/)[1];
 
-function render(turn, cumulative = null) {
+function render(turn, cumulative = null, assumption = 50) {
   const elements = {};
   for (const [, id] of html.matchAll(/id="([^"]+)"/g)) {
     elements[id] = {
@@ -15,6 +15,7 @@ function render(turn, cumulative = null) {
       querySelector() { return this; }, querySelectorAll() { return []; }
     };
   }
+  elements.assumption = {validity: {valid: assumption >= 0 && assumption <= 100}, valueAsNumber: assumption};
   elements.pricing.open = true;
   elements.pricing.querySelector = () => ({value: "19"});
   elements.employees = {validity: {valid: true}, valueAsNumber: 10};
@@ -74,7 +75,11 @@ test("estimated baselines and negative savings are labeled, missing comparisons 
 
 test("monthly projection uses the ledger rate and subtracts active employee fees", () => {
   const base = {baselineStages: {}, baseTotal: 1};
-  assert.equal(render(base).text("roi"), "—");
+  assert.equal(render(base).text("roi"), "163.16%");
+  assert.match(render(base).text("projection-note"), /Illustrative estimate/);
+  assert.equal(render(null, null, 25).text("net"), "₹60.00");
+  assert.equal(render(null, null, 0).text("roi"), "-100.00%");
+  assert.equal(render(null, null, 101).text("roi"), "—");
   const {text} = render({...base, optimizedStages: {}, optTotal: 0.5});
   assert.equal(text("gross"), "₹500.00");
   assert.equal(text("fee"), "₹190.00");
