@@ -43,6 +43,7 @@ EMBEDDING_MODEL = _env_str("RECKON_EMBEDDING_MODEL", "gemini-embedding-001")
 EMBEDDING_DIM = _env_int("RECKON_EMBEDDING_DIM", 256)
 # Dual Race keeps a fixed pair even when standalone routing is customized.
 DUAL_BASELINE_MODEL = "gemini-3.8-flash"
+DUAL_BACKUP_MODEL = "gemini-3.6-flash"
 DUAL_OPTIMIZED_MODEL = "gemini-3.5-flash-lite"
 LITE_MODEL = _env_str("RECKON_FAST_MODEL", DUAL_OPTIMIZED_MODEL)
 STRONG_MODEL = _env_str("RECKON_REASONING_MODEL", DUAL_BASELINE_MODEL)
@@ -70,12 +71,14 @@ USD_TO_INR = _env_float("RECKON_USD_TO_INR", 92.94)
 
 # Standard text prices per million tokens, including billed thinking tokens.
 # https://ai.google.dev/gemini-api/docs/pricing
-# 3.8 Flash introductory rates end December 31, 2026.
+# 3.8 and 3.6 Flash introductory rates end December 31, 2026.
 _flash_input, _flash_output = ((0.75, 3.75) if datetime.now(timezone.utc).year <= 2026
                                else (1.50, 7.50))
 # Vector storage and reranking remain modeled baseline costs.
 BASELINE_INPUT_PER_1M = _env_float("RECKON_BASELINE_INPUT_PER_1M", _flash_input * USD_TO_INR)
 BASELINE_OUTPUT_PER_1M = _env_float("RECKON_BASELINE_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
+BACKUP_INPUT_PER_1M = _env_float("RECKON_BACKUP_INPUT_PER_1M", _flash_input * USD_TO_INR)
+BACKUP_OUTPUT_PER_1M = _env_float("RECKON_BACKUP_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
 BASELINE_PINECONE_PER_QUERY = _env_float("RECKON_BASELINE_PINECONE_PER_QUERY", 0.001487)
 BASELINE_COHERE_RERANK_PER_SEARCH = _env_float("RECKON_BASELINE_COHERE_PER_SEARCH", 0.18588)
 BASELINE_EMBED_PER_1M = _env_float("RECKON_BASELINE_EMBED_PER_1M", 12.08)

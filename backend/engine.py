@@ -37,6 +37,9 @@ try:
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
         DUAL_BASELINE_MODEL,
+        DUAL_BACKUP_MODEL,
+        BACKUP_INPUT_PER_1M,
+        BACKUP_OUTPUT_PER_1M,
         DUAL_OPTIMIZED_MODEL,
         FAST_INPUT_PER_1M,
         FAST_OUTPUT_PER_1M,
@@ -82,6 +85,9 @@ except ImportError:
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
         DUAL_BASELINE_MODEL,
+        DUAL_BACKUP_MODEL,
+        BACKUP_INPUT_PER_1M,
+        BACKUP_OUTPUT_PER_1M,
         DUAL_OPTIMIZED_MODEL,
         FAST_INPUT_PER_1M,
         FAST_OUTPUT_PER_1M,
@@ -727,7 +733,7 @@ def _call_generate_with_timeout(
             # Limit extra reasoning on short policy questions. Flash-Lite already
             # defaults to minimal and other standalone models may not support this.
             thinking_config=(types.ThinkingConfig(thinking_level="LOW")
-                             if target_model == DUAL_BASELINE_MODEL else None),
+                             if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL) else None),
             http_options=types.HttpOptions(timeout=server_timeout_ms),
         ),
     )
@@ -745,6 +751,7 @@ def _generate_with_retry_and_fallback(
     max_retries: int = LLM_MAX_RETRIES,
     base_delay: float = LLM_BASE_DELAY_SEC,
     allow_fallback: bool = True,
+    standard_backup: bool = False,
     sleep_fn: Callable[[float], None] = time.sleep,
     secondary_client: genai.Client | None = None,
     events: Counter | None = None,
@@ -752,7 +759,9 @@ def _generate_with_retry_and_fallback(
     """Call Gemini with secondary-key 429 retry, backoff on 503/504, and LITE_MODEL fallback."""
     events = events if events is not None else Counter()
     models_to_try = [model]
-    if allow_fallback and model != LITE_MODEL:
+    if standard_backup:
+        models_to_try.append(DUAL_BACKUP_MODEL)
+    elif allow_fallback and model != LITE_MODEL:
         models_to_try.append(LITE_MODEL)
 
     last_exc: Exception | None = None
@@ -767,6 +776,10 @@ def _generate_with_retry_and_fallback(
             if target_model == STRONG_MODEL
             else max_retries
         )
+        # Switch promptly on a provider failure rather than retrying a slow
+        # primary twice. Allow one same-model retry on the backup.
+        if standard_backup:
+            model_retries = 0 if idx == 0 else min(max_retries, REASONING_MAX_RETRIES)
         clients_to_try = [client]
         if secondary_client is not None:
             clients_to_try.append(secondary_client)
@@ -781,7 +794,7 @@ def _generate_with_retry_and_fallback(
                         target_model,
                         prompt,
                         system_instruction,
-                        LLM_TIMEOUT_MS,
+                        min(10000, LLM_TIMEOUT_MS) if standard_backup and idx == 0 else LLM_TIMEOUT_MS,
                     )
                     text = (getattr(response, "text", None) or "").strip()
                     usage = getattr(response, "usage_metadata", None)
@@ -796,6 +809,8 @@ def _generate_with_retry_and_fallback(
                 except Exception as exc:  # noqa: BLE001
                     _record_provider_error(events, exc)
                     last_exc = exc
+                    if standard_backup and idx == 0 and getattr(exc, "code", None) == 404:
+                        break
                     if (
                         _is_quota_429_error(exc)
                         and secondary_client is not None
@@ -1081,7 +1096,10 @@ def _calculate_stage_costs(
         if baseline:
             embed_rate = BASELINE_EMBED_PER_1M
             context_rate = BASELINE_CONTEXT_PER_1K_TOKENS
-            in_rate, out_rate = BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
+            if not estimate and model_used == DUAL_BACKUP_MODEL:
+                in_rate, out_rate = BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M
+            else:
+                in_rate, out_rate = BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
         else:
             embed_rate = OPTIMIZED_EMBED_PER_1M
             context_rate = OPTIMIZED_CONTEXT_PER_1K_TOKENS
@@ -1380,6 +1398,7 @@ def answer_query(
                 user_prompt,
                 sys_prompt,
                 allow_fallback=not dual_race,
+                standard_backup=dual_race,
                 sleep_fn=sleep_fn,
                 secondary_client=secondary_client, events=events,
             )
@@ -1691,7 +1710,7 @@ async def run_dual_chat(
             raise error
         # Keep completed work visible without pricing a response that never arrived.
         missing = {"unavailable": True,
-                   "model_used": DUAL_BASELINE_MODEL if pair[0] is error else DUAL_OPTIMIZED_MODEL,
+                   "model_used": f"{DUAL_BASELINE_MODEL} → {DUAL_BACKUP_MODEL}" if pair[0] is error else DUAL_OPTIMIZED_MODEL,
                    "answer": ("Gemini rate limit reached. Please try again later."
                               if _is_quota_429_error(error) else "Gemini temporarily unavailable. Please retry.")}
         return {"session_id": session_id, "query": query.strip(),

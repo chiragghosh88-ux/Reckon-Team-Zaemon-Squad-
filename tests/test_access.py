@@ -323,6 +323,29 @@ class AccessTests(unittest.TestCase):
                 self.assertIsNone(pair["delta_inr"])
         self.assertEqual(len(self.ledger(self.a)["recent_turns"]), 2)
 
+    def test_standard_backup_prices_actual_model_and_keeps_lite(self):
+        generate = self.models.generate_content
+        def fail_primary(model, **kwargs):
+            if model == config.DUAL_BASELINE_MODEL:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return generate(model=model, **kwargs)
+
+        with patch.object(self.models, "generate_content", side_effect=fail_primary), \
+             patch.object(engine, "BACKUP_INPUT_PER_1M", 100), \
+             patch.object(engine, "BACKUP_OUTPUT_PER_1M", 300):
+            pair = self.query(self.a, "What is the monthly broadband cap?", "dual")
+        base = pair["baseline"]
+        self.assertEqual(base["routed_model"], "gemini-3.8-flash")
+        self.assertEqual(base["model_used"], "gemini-3.6-flash")
+        self.assertTrue(base["fallback_triggered"])
+        self.assertEqual(pair["optimized"]["model_used"], "gemini-3.5-flash-lite")
+        tokens = base["tokens"]
+        expected = (100 * tokens["prompt"] + 300 * tokens["completion"]) / 1e6
+        self.assertAlmostEqual(base["cost_breakdown_inr"]["stage_07_llm"], expected)
+        row, = [r for r in self.ledger(self.a)["recent_turns"] if r["mode"] == "baseline"]
+        self.assertEqual(row["model_used"], base["model_used"])
+        self.assertAlmostEqual(row["total_cost_inr"], base["total_turn_cost_inr"])
+
     def test_dual_baseline_timeout_never_switches_to_lite(self):
         # Hotel caps use Python on the optimized side, so all generation calls are baseline.
         with patch.object(self.models, "generate_content", side_effect=TimeoutError) as calls, \
@@ -330,7 +353,7 @@ class AccessTests(unittest.TestCase):
             response = self.http.post("/api/chat/dual", headers=self.a,
                                       json={"session_id": "alice", "query": "Hotel cap in London?"})
         self.assertEqual(response.status_code, 504)
-        self.assertEqual([call.kwargs["model"] for call in calls.call_args_list], ["gemini-3.8-flash"])
+        self.assertEqual([call.kwargs["model"] for call in calls.call_args_list], ["gemini-3.8-flash", "gemini-3.6-flash"])
 
     def test_dual_race_preserves_model_routing_and_reprices_after_foreign_policy_upload(self):
         pair = self.query(self.a, "What is the monthly broadband cap?", "dual")
