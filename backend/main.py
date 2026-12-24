@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from html import escape
 from collections import Counter
 import json
 import logging
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -198,15 +199,25 @@ def _raise_http_for_engine_error(exc: Exception, events: Counter | None = None) 
 def serve_index() -> Response:
     """Serve the single-page RECKON UI."""
     path = STATIC_DIR / "index.html"
+    html = path.read_text(encoding="utf-8")
+    # Only public model IDs belong in the page. Keep the labels in sync with routing.
+    models = {
+        "DUAL_BASE": config.DUAL_BASELINE_MODEL,
+        "DUAL_LITE": config.DUAL_OPTIMIZED_MODEL,
+        "SINGLE_BASE": config.BASELINE_MODEL,
+        "SINGLE_LITE": config.LITE_MODEL,
+        "SINGLE_STRONG": config.STRONG_MODEL,
+    }
+    for key, name in models.items():
+        html = html.replace("{{" + key + "}}", escape(name))
     if getattr(app.state, "demo", False):
         notice = ('<div style="flex:none;text-align:center;padding:5px 8px;background:var(--amber-bg);'
                   'color:var(--amber);font-size:12px;font-weight:600">Local demo · Gemini responses '
                   'and embeddings simulated · Temporary policy and sessions</div>')
         marker = '<div class="app-shell">'
-        html = path.read_text(encoding="utf-8").replace(marker, marker + notice)
+        html = html.replace(marker, marker + notice)
         html = html.replace("Live Dual Race", "Demo Dual Race").replace("live accuracy", "sample accuracy")
-        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
-    return FileResponse(path, headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/favicon.ico", include_in_schema=False)

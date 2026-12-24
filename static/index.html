@@ -736,6 +736,11 @@
     .starter-prompts .btn { border-radius: 16px; font-size: 11.5px; }
     .dual-col-head > div, .model-badge { min-width: 0; max-width: 100%; }
     .tag.model-badge { font-size: 11.5px; font-weight: 650; line-height: 1.35; padding: 2px 6px; letter-spacing: -.01em; }
+    .model-strip { display:flex; flex:none; flex-wrap:wrap; gap:5px 8px; padding:6px 12px;
+      background:var(--surface); border-top:1px solid var(--border); }
+    .model-strip [hidden] { display:none; }
+    .model-strip .tag { flex-wrap:wrap; }
+    .model-badge { overflow-wrap:anywhere; white-space:normal; }
     .history-table .model-badge { font-size: 11px; padding-inline: 4px; }
     .dual-col-stats { gap: 4px 10px; line-height: 1.45; font-variant-numeric: tabular-nums; }
     .dual-col-stats span:nth-child(-n+2) { font-size: 12px; font-weight: 600; }
@@ -876,6 +881,11 @@
           </div>
         </div>
 
+        <div class="model-strip" role="group" aria-label="Configured Gemini models">
+          <span class="tag amber model-badge">Baseline · <span id="base-version" data-dual="{{DUAL_BASE}}" data-single="{{SINGLE_BASE}}">{{DUAL_BASE}}</span></span>
+          <span class="tag emerald model-badge">RECKON · <span id="lite-version" data-dual="{{DUAL_LITE}}" data-single="{{SINGLE_LITE}}">{{DUAL_LITE}}</span></span>
+          <span id="strong-version" class="tag emerald model-badge" hidden>Complex queries · {{SINGLE_STRONG}}</span>
+        </div>
         <form id="chat-form" class="composer">
           <input id="query-input" type="text" aria-label="Reimbursement question" placeholder="Ask about reimbursements…" autocomplete="off" autofocus />
           <button id="btn-send" class="btn btn-send" type="submit">Send</button>
@@ -1417,7 +1427,7 @@
       return wrap;
     }
 
-    function modelBadge(result) {
+    function modelBadge(result, inCard = false) {
       const model = result.model_used || result.routed_model || "—";
       const labels = {
         python_calculator: "Python calculator", policy_lookup: "Python lookup",
@@ -1426,7 +1436,11 @@
       };
       const label = Object.hasOwn(labels, model) ? labels[model] : model;
       const color = result.mode === "baseline" ? "amber" : "emerald";
-      return `<span class="tag model-badge ${color}" title="${escapeHtml(model)}">${escapeHtml(label)}</span>`;
+      // Local answers use no Gemini tokens. Distinguish the configured model from execution.
+      const version = el(result.mode === "baseline" ? "base-version" : "lite-version").textContent;
+      const configured = inCard && Object.hasOwn(labels, model)
+        ? `<span class="tag model-badge ${color}">Configured · ${escapeHtml(version)}</span>` : "";
+      return `${configured}<span class="tag model-badge ${color}" title="${escapeHtml(model)}">${escapeHtml(label)}</span>`;
     }
 
     function appendAssistantCard(primary, baselineCompare = null, dualSavings = null) {
@@ -1450,7 +1464,7 @@
           <div class="dual-col-head">
             <span class="tag amber" style="font-weight:600;">UNOPTIMIZED BASELINE</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
-              ${modelBadge(baselineCompare)}
+              ${modelBadge(baselineCompare, true)}
               ${bFallbackTag}
             </div>
           </div>
@@ -1483,7 +1497,7 @@
             <span class="tag emerald" style="font-weight:600;">RECKON OPTIMIZED</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              ${modelBadge(primary)}
+              ${modelBadge(primary, true)}
               ${oFallbackTag}
             </div>
           </div>
@@ -1530,7 +1544,7 @@
             <span class="tag ${isBase ? "amber" : "emerald"}" style="font-weight:600;">${isBase ? "UNOPTIMIZED BASELINE" : "RECKON OPTIMIZED"}</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              ${modelBadge(primary)}
+              ${modelBadge(primary, true)}
               ${sFallbackTag}
               <span class="tag num">${Number(primary.latency_ms).toFixed(0)} ms</span>
               <span class="tag num"><strong>${fmtMicro(primary.total_turn_cost_inr)}</strong></span>
@@ -1681,6 +1695,11 @@
     function setMode(mode, activeId, cls) {
       if (isSending) return;
       currentMode = mode;
+      for (const id of ["base-version", "lite-version"]) {
+        const version = el(id);
+        version.textContent = mode === "dual" ? version.dataset.dual : version.dataset.single;
+      }
+      el("strong-version").hidden = mode !== "optimized";
       ["mode-dual", "mode-optimized", "mode-baseline"].forEach((id) => {
         el(id).classList.remove("active", "dual", "baseline");
       });

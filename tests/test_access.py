@@ -42,6 +42,13 @@ class AccessTests(unittest.TestCase):
         self.enterContext(patch.object(main, "run_dual_chat", partial(engine.run_dual_chat, client=gemini)))
         self.http = self.enterContext(TestClient(main.app))
 
+    def test_configured_versions_are_visible_before_chat(self):
+        html = self.http.get("/").text
+        self.assertIn(f'>{config.DUAL_BASELINE_MODEL}</span>', html)
+        self.assertIn(f'>{config.DUAL_OPTIMIZED_MODEL}</span>', html)
+        self.assertNotIn("{{DUAL_", html)
+        self.assertNotIn(self.admin_key, html)
+
     def query(self, headers, text, mode="optimized"):
         body = {"session_id": headers["X-Session-ID"], "query": text}
         if mode != "dual":
