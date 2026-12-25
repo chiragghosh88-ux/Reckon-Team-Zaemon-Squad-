@@ -1430,6 +1430,7 @@
     function modelBadge(result, inCard = false) {
       const model = result.model_used || result.routed_model || "—";
       const labels = {
+        greeting: "Local greeting", out_of_scope: "Local scope check", missing_policy: "Missing policy",
         python_calculator: "Python calculator", policy_lookup: "Python lookup",
         clarification_prompt: "Python clarification", security_guardrail: "Python guardrail",
         exact_cache: "Python exact cache", semantic_cache: "Python semantic cache"
@@ -1527,6 +1528,9 @@
           <span class="num">${change} ${fmtMicro(Math.abs(dualSavings.delta_inr))} (${percent}% ${more ? "higher" : "cheaper"})</span>
           <span class="num">Prompt tokens: ${bPrompt} → ${oPrompt}</span>
         `;
+        if (dualSavings.delta_inr === 0 && primary.tokens?.prompt === 0 && baselineCompare.tokens?.prompt === 0) {
+          savingsBar.textContent = "Both handled locally · 0 LLM tokens · ₹0 inference · ₹0 difference";
+        }
         if (baselineCompare.unavailable || primary.unavailable) {
           savingsBar.textContent = "Incomplete comparison · Only completed responses are recorded. Savings unavailable.";
         }

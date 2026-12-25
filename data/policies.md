@@ -13,7 +13,7 @@ Annual learning budget ₹35,000/year; 100% certification fee refund upon passin
 Commute pass ₹3,000/month (requires single bill above ₹500); wellness/fitness ₹2,000/month (no carry-forward).
 
 ## Approvals & Payout
-Claims below ₹1,500 auto-approved; ₹1,500 to ₹20,000 Manager approval; above ₹20,000 Finance approval; 7-day payroll settlement SLA.
+Claims below ₹1,500 auto-approved; ₹1,500 to ₹20,000 Manager approval; above ₹20,000 Finance approval; 7-day payroll settlement SLA. Cross-department claims require at least Finance approval. For overlapping rules use the highest required approval (Manager, Finance, then VP or Department Head).
 
 ## International Business Travel
 Illustrative policy for approved foreign trips outside India. International hotel cap ₹12,000/night. London, Paris, New York and Tokyo have a premium hotel cap ₹16,000/night. Overseas daily meals ₹3,000/day for eligible business days, independent of hotel nights (alcohol strictly excluded).

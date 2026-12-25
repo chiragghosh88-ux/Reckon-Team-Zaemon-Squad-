@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 try:
     from backend.policy_pdf import MAX_PDF_BYTES, draft_from_pdf
+    from backend.language import quick_reply
     from backend import config
     from backend.access import require_admin, require_employee, session_id_for
     from backend.config import DB_PATH, POLICIES_PATH, STATIC_DIR
@@ -38,6 +39,7 @@ try:
     from backend.ingest import get_connection, ingest_policies, parse_policy_sections
 except ImportError:
     from policy_pdf import MAX_PDF_BYTES, draft_from_pdf
+    from language import quick_reply
     import config
     from access import require_admin, require_employee, session_id_for
     from config import DB_PATH, POLICIES_PATH, STATIC_DIR
@@ -236,7 +238,8 @@ def chat(req: ChatRequest, request: Request, response: Response) -> dict[str, An
 
     events = Counter()
     try:
-        _ensure_kb_ready()
+        if not quick_reply(clean_query):
+            _ensure_kb_ready()
         result = answer_query(
             query=clean_query,
             session_id=sid,
@@ -259,7 +262,8 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
     sid = require_employee(request, response, session_id_for(request, req.session_id), DB_PATH)
 
     try:
-        _ensure_kb_ready()
+        if not quick_reply(clean_query):
+            _ensure_kb_ready()
         dual = await run_dual_chat(
             allow_partial=req.allow_partial,
             session_id=sid,

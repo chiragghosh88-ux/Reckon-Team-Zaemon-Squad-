@@ -1,0 +1,119 @@
+"""Offline policy, routing and API regressions. No network or production database."""
+from unittest.mock import patch
+
+import pytest
+
+from backend import engine, main, config
+from tests import test_access
+
+
+@pytest.fixture
+def app():
+    case = test_access.AccessTests()
+    try:
+        case.setUp()
+        yield case
+    finally:
+        case.doCleanups()
+
+
+def dual(case, question):
+    return case.query(case.a, question, "dual")
+
+
+def test_greeting_preserves_pending_and_records_both_modes(app):
+    dual(app, "What is my hotel limit?")
+    with (patch.object(main, "_ensure_kb_ready", side_effect=AssertionError),
+          patch.object(engine, "hybrid_search", side_effect=AssertionError),
+          patch.object(app.models, "embed_content", side_effect=AssertionError),
+          patch.object(app.models, "generate_content", side_effect=AssertionError)):
+        for message in ("Hi!", "hello", "hey", "Thanks!", "bye", "Namaste 🙏"):
+            pair = dual(app, message)
+            for mode in ("optimized", "baseline"):
+                arm = pair[mode]
+                assert arm["model_used"] == "greeting"
+                assert not any(arm["tokens"].values())
+                assert arm["cost_breakdown_inr"]["stage_07_llm"] == 0
+                assert arm["cost_breakdown_inr"]["stage_02_embeddings"] == 0
+            assert pair["delta_inr"] == pair["savings_pct"] == 0
+        rows = app.ledger(app.a)["recent_turns"]
+        assert {r["mode"] for r in rows if r["model_used"] == "greeting"} == {"baseline", "optimized"}
+        assert pair["optimized"]["state"]["pending_slot"] == "city_tier"
+    assert "6,500" in dual(app, "Kolkata")["optimized"]["answer"]
+    assert "6,500" in app.query(app.a, "Hello, what is the Mumbai hotel limit?")["answer"]
+
+
+def test_scope_before_providers(app):
+    with (patch.object(app.models, "embed_content", side_effect=AssertionError),
+          patch.object(app.models, "generate_content", side_effect=AssertionError)):
+        for question in ("Write Python code", "What's the capital of France?", "Tell me a joke",
+                         "Give me dating advice", "How are you?", "Who won the World Cup?"):
+            pair = dual(app, question)
+            for side in ("baseline", "optimized"):
+                assert pair[side]["model_used"] == "out_of_scope"
+                assert "reimbursement" in pair[side]["answer"]
+                assert not pair[side]["citations"]
+
+
+@pytest.mark.parametrize("claim,approver", [
+    ("₹9,000 cross-department claim", "Finance"),
+    ("₹25,000 foreign travel and training", "Finance"),
+    ("₹25,001 cross-department training", "VP"),
+    ("₹26,000 foreign travel and certification", "VP"),
+    ("₹20,000 overseas travel", "Manager"),
+    ("₹20,001 overseas travel", "Finance"),
+])
+def test_highest_approval(app, claim, approver):
+    reply = app.query(app.a, "Who approves " + claim + "?")
+    assert reply["answer"].startswith("**" + approver + " approval")
+    assert reply["tokens"]["prompt"] == 0
+
+
+@pytest.mark.parametrize("phrase,question", [
+    ("broadband ₹1,200/month", "3 months broadband"),
+    ("Tier-2 cities ₹4,000/night", "2 nights in Jaipur"),
+    ("Overseas daily meals ₹3,000/day", "5 din ka London trip meal allowance?"),
+    ("International hotel cap ₹12,000/night", "Hotel limit in Dubai?"),
+    ("VP approval required above ₹25,000.", "Who approves my ₹29,000 course?"),
+])
+def test_missing_rules_after_upload(app, phrase, question):
+    assert phrase in app.original
+    result = app.http.post("/api/policies/upload", headers=app.admin,
+                           json={"content": app.original.replace(phrase, "not specified")})
+    assert result.status_code == 200
+    with patch.object(app.models, "generate_content", side_effect=AssertionError):
+        pair = dual(app, question)
+        for arm in ("baseline", "optimized"):
+            assert pair[arm]["model_used"] == "missing_policy"
+            assert "HR/Finance" in pair[arm]["answer"] and "₹" not in pair[arm]["answer"]
+            assert pair[arm]["state"]["amount"] is None
+
+
+def test_adaptive_retrieval_keeps_dual_model_pair(app):
+    pair = dual(app, "What is my monthly broadband cap?")
+    assert pair["baseline"]["model_used"] == config.DUAL_BASELINE_MODEL
+    assert pair["optimized"]["model_used"] == config.DUAL_OPTIMIZED_MODEL
+    assert len(pair["optimized"]["citations"]) == 1
+    assert pair["optimized"]["tokens"]["prompt"] < pair["baseline"]["tokens"]["prompt"]
+    result = dual(app, "Can I claim broadband and gym?")["optimized"]
+    assert {c["topic"] for c in result["citations"]} == {"Remote & Home Desk", "Local Transit & Fitness"}
+    assert len(result["citations"]) == 2
+
+
+def test_local_languages(app):
+    for q in ("Tier 1 me hotel limit kitna hai?", "मुंबई में होटल की सीमा कितनी है?",
+              "কলকাতা হোটেল সীমা কত?", "சென்னை ஹோட்டல் வரம்பு எவ்வளவு?"):
+        result = app.query(app.a, q)
+        assert "6,500" in result["answer"]
+        assert result["state"]["city_tier"] == "Metro"
+    result = app.query(app.b, "5 din ka London trip meal allowance?")
+    assert "15,000" in result["answer"]
+    assert result["state"]["meal_days"] == 5 and result["state"]["nights"] is None
+    assert result["state"]["city"] == "London"
+
+
+def test_cross_department_amount_followups(app):
+    q = app.query(app.a, "Who approves my cross-department training claim?")
+    assert q["state"]["pending_slot"] == "amount"
+    assert "Finance approval" in app.query(app.a, "₹4,000")["answer"]
+    assert "VP approval" in app.query(app.a, "Actually make it ₹27,000")["answer"]

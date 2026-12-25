@@ -25,6 +25,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 try:
+    from backend.language import quick_reply, normalize, localized_reply, MISSING
     from backend.config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
         BASELINE_COHERE_RERANK_PER_SEARCH,
@@ -63,7 +64,7 @@ try:
         STRONG_MODEL,
     )
     from backend.conversation import (
-        APPROVALS, INTERNATIONAL, QUESTIONS, STATE_COLUMNS, TRAVEL, TRAVEL_INTENTS, resolve_turn,
+        APPROVALS, CROSS_DEPT, INTERNATIONAL, LEARNING, QUESTIONS, STATE_COLUMNS, TRAVEL, TRAVEL_INTENTS, resolve_turn,
     )
     from backend.ingest import (
         embed_text,
@@ -74,6 +75,7 @@ try:
     )
     from backend.retrieval import hybrid_search
 except ImportError:
+    from language import quick_reply, normalize, localized_reply, MISSING
     from config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
         BASELINE_COHERE_RERANK_PER_SEARCH,
@@ -112,7 +114,7 @@ except ImportError:
         STRONG_MODEL,
     )
     from conversation import (
-        APPROVALS, INTERNATIONAL, QUESTIONS, STATE_COLUMNS, TRAVEL, TRAVEL_INTENTS, resolve_turn,
+        APPROVALS, CROSS_DEPT, INTERNATIONAL, LEARNING, QUESTIONS, STATE_COLUMNS, TRAVEL, TRAVEL_INTENTS, resolve_turn,
     )
     from ingest import (
         embed_text,
@@ -234,7 +236,7 @@ def _safe_eval_arithmetic(expr: str) -> float | None:
 
     try:
         result = _eval(tree)
-    except (ValueError, ZeroDivisionError, OverflowError):
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
         return None
     if not math.isfinite(result):
         return None
@@ -248,45 +250,19 @@ def _fmt_inr(value: float) -> str:
     return f"₹{value:,.2f}"
 
 
-def _load_policy_caps(db_path: Path) -> dict[str, float]:
-    """Read live INR caps from SQLite policy chunks (falling back to default policy values)."""
-    caps: dict[str, float] = {
-        "broadband_month": 1200.0,
-        "commute_month": 3000.0,
-        "fitness_month": 2000.0,
-        "auto_approve_max": 1500.0,
-        "manager_approve_max": 20000.0,
-    }
-    if not db_path.exists():
-        return caps
-    try:
-        with contextlib.closing(get_connection(db_path)) as conn:
-            rows = conn.execute("SELECT topic, content FROM chunks").fetchall()
-    except Exception:  # noqa: BLE001
-        return caps
+# Every lookup must match a unique rule in its own active section.
+RATE_RULES = {
+    "broadband": ("Remote & Home Desk", r"broadband\s*₹([\d,]+)/month"),
+    "commute": ("Local Transit & Fitness", r"commute pass\s*₹([\d,]+)/month"),
+    "fitness": ("Local Transit & Fitness", r"fitness\s*₹([\d,]+)/month"),
+    "desk": ("Remote & Home Desk", r"home-desk setup\s*₹([\d,]+)"),
+    "learning": ("Upskilling & Exams", r"learning budget\s*₹([\d,]+)/year"),
+}
 
-    def _find_inr(pattern: str, text: str) -> float | None:
-        m = re.search(pattern, text, re.IGNORECASE)
-        return float(m.group(1).replace(",", "")) if m else None
 
-    for row in rows:
-        content = row["content"]
-        val = _find_inr(r"broadband\s*₹\s*([\d,]+)", content)
-        if val is not None:
-            caps["broadband_month"] = val
-        val = _find_inr(r"commute pass\s*₹\s*([\d,]+)", content)
-        if val is not None:
-            caps["commute_month"] = val
-        val = _find_inr(r"fitness\s*₹\s*([\d,]+)", content)
-        if val is not None:
-            caps["fitness_month"] = val
-        val = _find_inr(r"below\s*₹\s*([\d,]+)\s*auto", content)
-        if val is not None:
-            caps["auto_approve_max"] = val
-        val = _find_inr(r"above\s*₹\s*([\d,]+)\s*finance", content)
-        if val is not None:
-            caps["manager_approve_max"] = val
-    return caps
+def _category_rate(conn, category):
+    topic, pattern = RATE_RULES[category]
+    return _rule_value(_section(conn, topic), pattern)
 
 
 def _approval_tier_label(amount: float, caps: dict[str, float]) -> str:
@@ -331,18 +307,19 @@ def _try_python_calculator(
     # Policy-aware monthly allowance multiplication: broadband / commute / fitness
     months_match = re.search(r"\b(\d+(?:\.\d+)?)\s*months?\b", lower)
     if months_match:
-        caps = _load_policy_caps(db_path)
         months = float(months_match.group(1))
         months_lbl = int(months) if months.is_integer() else months
         monthly_rules = (
-            (("broadband", "internet", "wifi"), "Broadband", caps["broadband_month"], "Remote & Home Desk"),
-            (("commute", "transit", "metro pass", "bus"), "Commute Pass", caps["commute_month"], "Local Transit & Fitness"),
-            (("fitness", "wellness", "gym"), "Wellness / Fitness", caps["fitness_month"], "Local Transit & Fitness"),
+            (("broadband", "internet", "wifi"), "Broadband", "broadband", "Remote & Home Desk"),
+            (("commute", "transit", "metro pass", "bus"), "Commute Pass", "commute", "Local Transit & Fitness"),
+            (("fitness", "wellness", "gym"), "Wellness / Fitness", "fitness", "Local Transit & Fitness"),
         )
-        for keywords, label, rate, topic in monthly_rules:
+        for keywords, label, category, topic in monthly_rules:
             if any(kw in lower for kw in keywords):
-                total = months * rate
-                approval = _approval_tier_label(total, caps)
+                with contextlib.closing(get_connection(db_path)) as conn:
+                    rate = _category_rate(conn, category)
+                    total = months * rate
+                    approval, _, _ = _decision_parts(conn, total, query)
                 extra = " (no carry-forward)" if label == "Wellness / Fitness" else ""
                 answer = (
                     f"**Total {label.lower()} cap: {_fmt_inr(total)} ({approval}).**\n"
@@ -369,7 +346,8 @@ def _try_python_calculator(
         pct_amount = base * (pct / 100.0)
         if "gst" in lower or "tax" in lower:
             total = base + pct_amount
-            approval = _approval_tier_label(total, _load_policy_caps(db_path))
+            with contextlib.closing(get_connection(db_path)) as conn:
+                approval = _approval_level(total, _section(conn, APPROVALS))
             answer = (
                 f"**{pct:g}% on {_fmt_inr(base)} is {_fmt_inr(pct_amount)} (Total: {_fmt_inr(total)}).**\n"
                 f"- **Base Amount:** {_fmt_inr(base)}\n"
@@ -400,6 +378,8 @@ def _try_python_calculator(
     if re.search(r"\b(?:nights?|days?|hotels?|meals?)\b", lower):
         return None
 
+    if re.search(r"\b\d{4}-\d{2}-\d{2}\b", query):
+        return None
     # Safe general arithmetic expression: e.g., "what is 1,500 + 2,000 * 3?"
     cleaned = re.sub(r"(?<=\d),(?=\d)", "", query)
     cleaned = re.sub(r"(?:₹|rs\.?|inr)\s*", "", cleaned, flags=re.IGNORECASE)
@@ -465,25 +445,115 @@ def _calculate_trip(
     return hotel, meals, total, _approval_level(total, approvals)
 
 
+_HOTEL_RULES = {
+    "Metro": r"Metro cities [^;]*?hotel cap ₹([\d,]+)/night",
+    "Tier-2": r"Tier-2 cities ₹([\d,]+)/night",
+}
+_DECISION_INTENTS = {"claim_approval", "cross_approval", "cross_learning", "foreign_approval", "learning_vp"}
+_OVERSEAS = re.compile(r"\b(?:international|foreign|overseas|abroad)\b", re.I)
+
+
+def _foreign_band(travel, city):
+    cities = re.findall(r"([A-Za-z, ]+) have a premium hotel cap", travel["content"])
+    if len(cities) != 1 or not city:
+        raise ValueError("Cannot verify overseas destination band")
+    premium = {name.strip().casefold() for name in re.split(r",| and ", cities[0])}
+    if city.casefold() in premium:
+        return "premium"
+    return "International"
+
+
+def _validate_rates(conn, query, state):
+    """Fail before either model can infer a missing rate from history or other categories."""
+    intent, tier = state["intent"], state["city_tier"]
+    if intent in RATE_RULES:
+        _category_rate(conn, intent)
+    if not re.search(r"\b(?:receipt|document|process|approval)\b", query, re.I):
+        for category, pattern in (("fitness", "gym|fitness|wellness"), ("broadband", "broadband|internet"),
+                                  ("commute", "commute|transit")):
+            if category != intent and re.search(rf"\b(?:{pattern})\b", query, re.I):
+                _category_rate(conn, category)
+    if intent in TRAVEL_INTENTS or intent in {"compare_tiers", "city_list", "international_rules", "expense_question"}:
+        foreign = state["active_topic"] == INTERNATIONAL
+        section = _section(conn, INTERNATIONAL if foreign else TRAVEL)
+        if foreign and intent != "international_rules" and "outside India" not in section["content"]:
+            raise ValueError("No applicable international schedule")
+        if intent in {"compare_tiers", "city_list"}:
+            for pattern in _HOTEL_RULES.values():
+                _rule_value(section, pattern)
+        if intent == "meal_limit" or state["meal_days"] or (
+            state["meal_days"] is None and re.search(r"\b(meals?|per diem)\b", query, re.I)
+        ):
+            _rule_value(section, r"daily meals ₹([\d,]+)/day")
+        if intent in {"hotel_limit", "hotel_total", "calculate_trip_limit", "expense_question"} and tier:
+            if foreign and state["city"]:
+                band = _foreign_band(section, state["city"])
+                _rule_value(section, rf"{band} hotel cap ₹([\d,]+)/night")
+            elif not foreign:
+                _rule_value(section, _HOTEL_RULES[tier])
+    if intent in _DECISION_INTENTS and state["amount"] is not None:
+        return _decision(conn, state["amount"], query, intent)
+    if CROSS_DEPT.search(query):
+        _cross_floor(_section(conn, APPROVALS))
+    return None
+
+
+def _cross_floor(section):
+    match = re.search(r"Cross-department claims require at least (Finance|VP|Department Head) approval", section["content"])
+    if not match:
+        raise ValueError("No cross-department rule")
+    return match[1]
+
+
+def _decision(conn, amount, query, intent):
+    winner, note, sources = _decision_parts(conn, amount, query, intent)
+    return f"**{winner} applies to {_fmt_inr(amount)}.**{note}", sources
+
+
+def _decision_parts(conn, amount, query, intent=None):
+    """Apply all relevant floors, retaining the strongest and its evidence."""
+    bands = _section(conn, APPROVALS)
+    sources = [bands]
+    decisions = [_approval_level(amount, bands)]
+    if intent in {"cross_learning", "cross_approval"} or CROSS_DEPT.search(query):
+        decisions.append(_cross_floor(bands) + " approval (cross-department claim)")
+    if intent == "foreign_approval" or _OVERSEAS.search(query):
+        travel = _section(conn, INTERNATIONAL)
+        sources.append(travel)
+        if "Finance approval is mandatory above the Manager limit" not in travel["content"]:
+            raise ValueError("Missing foreign approval rule")
+        if amount > _rule_value(bands, r"above ₹([\d,]+) Finance approval"):
+            decisions.insert(0, "Finance approval (full international claim)")
+    note = ""
+    if re.search(r"\b(?:desk|broadband|remote|chair)\b", query, re.I):
+        remote = _section(conn, "Remote & Home Desk")
+        sources.append(remote)
+        if amount > _rule_value(remote, r"manager sign-off above ₹([\d,]+)"):
+            decisions.append("Manager approval (remote work)")
+    if intent in {"learning_vp", "cross_learning"} or LEARNING.search(query):
+        section = _section(conn, "Upskilling & Exams")
+        sources.append(section)
+        threshold = _rule_value(section, r"VP approval required above ₹([\d,]+)\.")
+        required = amount > threshold
+        note = (f" VP approval is required above ₹{threshold:,}." if required else
+                f" VP approval is not required at or below ₹{threshold:,}.")
+        if required:
+            decisions.append("VP approval (upskilling)")
+    ranks = {"Automatic": 0, "Manager": 1, "Finance": 2, "VP": 3, "Department": 3}
+    winner = max(decisions, key=lambda item: ranks[item.split()[0]])
+    return winner, note, sources
+
+
 def _local_answer(
-    conn: sqlite3.Connection, state: dict[str, Any]
+    conn: sqlite3.Connection, state: dict[str, Any], query: str = ""
 ) -> tuple[str, list[dict[str, Any]]]:
     """Render a single decision from the current indexed policy and update the total."""
     intent = state["intent"]
-    if intent in {"commute_bill", "learning_vp"}:
+    if intent == "commute_bill":
         section = _section(conn, state["active_topic"])
-        if intent == "commute_bill":
-            minimum = _rule_value(section, r"single bill above ₹([\d,]+)\)")
-            result = "meets" if state["amount"] > minimum else "does not meet"
-            return f"Your bill {result} the single-bill requirement of more than ₹{minimum:,}.", [section]
-        threshold = _rule_value(section, r"VP approval required above ₹([\d,]+)\.")
-        result = "required" if state["amount"] > threshold else "not required"
-        return f"VP approval is {result}. The threshold is above ₹{threshold:,}.", [section]
-    if intent == "claim_approval":
-        approvals = _section(conn, APPROVALS)
-        amount = state["amount"]
-        label = f"{amount:,.2f}".removesuffix(".00")
-        return f"**{_approval_level(amount, approvals)} applies to ₹{label}.**", [approvals]
+        minimum = _rule_value(section, r"single bill above ₹([\d,]+)\)")
+        result = "meets" if state["amount"] > minimum else "does not meet"
+        return f"Your bill {result} the single-bill requirement of more than ₹{minimum:,}.", [section]
 
     foreign = state["active_topic"] == INTERNATIONAL
     travel = _section(conn, INTERNATIONAL if foreign else TRAVEL)
@@ -503,16 +573,13 @@ def _local_answer(
         state["amount"] = days * daily
         unit = "day" if days == 1 else "days"
         approvals = _section(conn, APPROVALS)
-        approval = _approval_level(state["amount"], approvals)
+        approval, _, _ = _decision_parts(conn, state["amount"], query)
         return (
             f"**Meal limit for {days} {unit} is ₹{state['amount']:,}.**{extra}\n"
             f"- {days} × ₹{daily:,} = ₹{state['amount']:,}\n- {approval}"
         ), [travel, approvals]
 
-    rates = {
-        "Metro": r"Metro cities [^;]*?hotel cap ₹([\d,]+)/night",
-        "Tier-2": r"Tier-2 cities ₹([\d,]+)/night",
-    }
+    rates = _HOTEL_RULES
     if intent == "city_list":
         metro, tier2 = (_rule_value(travel, p) for p in rates.values())
         names = ", ".join(c.title() for c in METRO_CITIES)
@@ -527,11 +594,7 @@ def _local_answer(
         return f"**Nightly hotel caps**\n- Metro ₹{metro:,}\n- Tier-2 ₹{tier2:,}", [travel]
     if foreign:
         # Read both the premium destinations and their rate from the same policy revision.
-        cities = re.findall(r"([A-Za-z, ]+) have a premium hotel cap", travel["content"])
-        if len(cities) != 1 or not state["city"]:
-            raise ValueError("Cannot verify overseas destination band")
-        premium = {name.strip().casefold() for name in re.split(r",| and ", cities[0])}
-        band = "premium" if state["city"].casefold() in premium else "International"
+        band = _foreign_band(travel, state["city"])
         nightly = _rule_value(travel, rf"{band} hotel cap ₹([\d,]+)/night")
         tier = state["city"]
     else:
@@ -547,6 +610,8 @@ def _local_answer(
     approvals = _section(conn, APPROVALS)
     hotel, meals, total, approval = _calculate_trip(nights, days, nightly, daily, approvals)
     state["amount"] = total
+    if CROSS_DEPT.search(query) or foreign:
+        approval, _, _ = _decision_parts(conn, total, query, "foreign_approval" if foreign else None)
     answer = (
         f"**Total reimbursement cap: ₹{total:,}. {approval}.**\n"
         f"- {tier} hotel — {nights} × ₹{nightly:,} = ₹{hotel:,}"
@@ -942,7 +1007,7 @@ def _extract_cache_signature(query: str, state: dict[str, Any]) -> str:
         # SQLite returns REAL, while a newly calculated whole-rupee sum is an int.
         fields["amount"] = str(fields["amount"]).removesuffix(".0")
     return json.dumps({
-        "state": fields,
+        "state": fields, "retrieval_version": 2,
         "numbers": re.findall(r"\d+(?:\.\d+)?", normalized),
         "negations": sorted(words & _NEGATION_WORDS),
     }, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -1096,7 +1161,7 @@ def _calculate_stage_costs(
     another line in the actual turn. The baseline uses the same eight lines
     whether executed directly or displayed as a single-mode estimate.
     """
-    blocked = model_used == "security_guardrail"
+    blocked = model_used in {"security_guardrail", "greeting", "out_of_scope", "missing_policy"}
     monthly = max(1, KB_AMORTIZED_MONTHLY_QUERIES)
 
     def price(baseline: bool) -> dict[str, float]:
@@ -1124,7 +1189,7 @@ def _calculate_stage_costs(
         # Context counts are local work units, never added to prompt tokens.
         generation = not blocked and (estimate or not cache_hit)
         lines = {
-            "stage_01_ingestion": KB_EST_TOKENS * embed_rate / (1_000_000 * monthly),
+            "stage_01_ingestion": 0 if blocked else KB_EST_TOKENS * embed_rate / (1_000_000 * monthly),
             "stage_02_embeddings": 0 if blocked else embed * embed_rate / 1_000_000,
             "stage_03_vectordb": BASELINE_PINECONE_PER_QUERY if baseline and search else 0,
             "stage_04_retrieval": STAGE_04_LOCAL_RETRIEVAL_PER_QUERY if search else 0,
@@ -1320,9 +1385,36 @@ def answer_query(
 
     # Security guardrail runs before any embedding or LLM call
     blocked, guard_reason, guard_answer = check_security_guardrail(clean_query)
-    if blocked and guard_answer is not None and guard_reason is not None:
+    quick = quick_reply(clean_query)
+    normalized, bilingual = normalize(clean_query)
+    if not blocked and not quick:
+        with contextlib.closing(get_connection(db_path)) as conn:
+            conn.execute("BEGIN")
+            current_hashes = _load_current_policy_hashes(conn)
+            version = _policy_version(current_hashes)
+            prev_state = _read_session_state(conn, session_id)
+            resolved = resolve_turn(prev_state, normalized, version)
+            try:
+                decision = _validate_rates(conn, normalized, resolved)
+            except ValueError:
+                quick = ("missing_policy", MISSING)
+            if mode == "baseline":
+                prior_history = [(r["role"], r["content"]) for r in conn.execute(
+                    "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id",
+                    (session_id,),
+                )]
+            else:
+                # Estimate the comparison without loading the transcript into optimized state.
+                history_chars = conn.execute(
+                    "SELECT COALESCE(SUM(length(role)+length(content)+3),0) FROM chat_history WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()[0]
+    if blocked or quick:
+        model = "security_guardrail" if blocked else quick[0]
+        if not blocked:
+            guard_reason, guard_answer = quick
         costs = _calculate_stage_costs(
-            mode=mode, model_used="security_guardrail", cache_hit=False,
+            mode=mode, model_used=model, cache_hit=False,
             prompt_tokens=0, completion_tokens=0, embed_tokens=0,
             baseline_prompt_tokens=0, baseline_completion_tokens=0,
             context_tokens=0, retrieved=False,
@@ -1331,12 +1423,17 @@ def answer_query(
         with _DB_WRITE_LOCK, contextlib.closing(get_connection(db_path)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             prev_state = _read_session_state(conn, session_id)
+            if model == "missing_policy":
+                prev_state = dict(resolved, amount=None)
+                _save_session_state(conn, session_id, prev_state)
+            if not blocked:
+                _record_exchange(conn, session_id, clean_query, guard_answer)
             _record_cost_ledger(
                 conn,
                 session_id=session_id,
                 mode=mode,
-                query=clean_query,
-                model_used="security_guardrail",
+                query="[blocked]" if blocked else clean_query,
+                model_used=model,
                 cache_hit=False,
                 prompt_tokens=0,
                 completion_tokens=0,
@@ -1351,8 +1448,8 @@ def answer_query(
             "mode": mode,
             "query": clean_query,
             "answer": guard_answer,
-            "model_used": "security_guardrail",
-            "routed_model": "security_guardrail",
+            "model_used": model,
+            "routed_model": model,
             "fallback_triggered": False,
             "routing_reason": guard_reason,
             "cache_hit": False,
@@ -1370,28 +1467,12 @@ def answer_query(
             "costs": costs,
         }
 
-    with contextlib.closing(get_connection(db_path)) as conn:
-        current_hashes = _load_current_policy_hashes(conn)
-        version = _policy_version(current_hashes)
-        prev_state = _read_session_state(conn, session_id)
-        if mode == "baseline":
-            prior_history = [(r["role"], r["content"]) for r in conn.execute(
-                "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id",
-                (session_id,),
-            )]
-        else:
-            # Estimate the comparison without loading the transcript into optimized state.
-            history_chars = conn.execute(
-                "SELECT COALESCE(SUM(length(role)+length(content)+3),0) FROM chat_history WHERE session_id=?",
-                (session_id,),
-            ).fetchone()[0]
-
     if mode == "baseline":
         client, secondary_client, query_vec, embed_tokens = embed_query(
-            clean_query, client, secondary_client, events
+            normalized, client, secondary_client, events
         )
         retrieval = hybrid_search(
-            clean_query,
+            normalized,
             active_topic=None,
             top_k=BASELINE_TOP_K,
             db_path=db_path,
@@ -1399,7 +1480,7 @@ def answer_query(
             query_vec=query_vec, policy_hashes=current_hashes,
         )
         chunks = retrieval["results"]
-        new_state = resolve_turn(prev_state, clean_query, version)
+        new_state = resolved
         domestic = new_state["active_topic"] == TRAVEL
         if domestic and not any(c["topic"] == TRAVEL for c in chunks):
             with contextlib.closing(get_connection(db_path)) as conn:
@@ -1409,7 +1490,12 @@ def answer_query(
                     pass  # A replacement policy may omit domestic travel.
         # Current Question already carries this turn, so replay only earlier turns.
         baseline_model = DUAL_BASELINE_MODEL if dual_race else BASELINE_MODEL
-        sys_prompt, user_prompt = _build_baseline_prompt(clean_query, prior_history, chunks)
+        if decision:
+            # Keep the model's answer independent. Supply the relevant policy text only.
+            required = decision[1]
+            ids = {row["section_id"] for row in required}
+            chunks = (required + [row for row in chunks if row["section_id"] not in ids])[:BASELINE_TOP_K]
+        sys_prompt, user_prompt = _build_baseline_prompt(normalized, prior_history, chunks)
         if domestic and new_state["city_tier"] in ("Metro", "Tier-2"):
             sys_prompt += f"\nResolved domestic destination tier for this turn: {new_state['city_tier']}."
         context_tokens = _estimate_tokens(_history_text(prior_history) + clean_query)
@@ -1427,6 +1513,8 @@ def answer_query(
             )
         )
 
+        if bilingual:
+            answer = localized_reply(clean_query, answer)
         resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
         new_state["active_topic"] = new_state["active_topic"] or resolved_topic
         new_state["pending_slot"] = None
@@ -1493,7 +1581,10 @@ def answer_query(
 
     # Explicit, standalone math takes precedence over an old trip or a pending question.
     # Always check the guardrail above before executing either calculator.
-    calculation = _try_python_calculator(clean_query, db_path)
+    try:
+        calculation = _try_python_calculator(normalized, db_path)
+    except ValueError:
+        calculation = dict(topic=APPROVALS, reason="missing_policy", answer=MISSING, amount=None, sources=[])
     if calculation:
         new_state = dict.fromkeys(STATE_COLUMNS)
         new_state.update(
@@ -1501,12 +1592,12 @@ def answer_query(
             amount=calculation["amount"], policy_version=version,
         )
     else:
-        new_state = resolve_turn(prev_state, clean_query, version)
+        new_state = resolved
 
     intent = new_state["intent"]
     pending = new_state["pending_slot"]
-    local = calculation is not None or intent in TRAVEL_INTENTS | {
-        "claim_approval", "compare_tiers", "city_list", "learning_vp", "commute_bill", "international_rules",
+    local = calculation is not None or intent in TRAVEL_INTENTS | _DECISION_INTENTS | {
+        "compare_tiers", "city_list", "commute_bill", "international_rules",
     }
     # Recalculate monetary decisions. Only reuse exact repeats of deterministic FAQs.
     lookup = intent in {"hotel_limit", "compare_tiers", "city_list", "international_rules"} or (
@@ -1522,6 +1613,8 @@ def answer_query(
     query_vec = None
     gate_topic = new_state["active_topic"] or ""
     signature = _extract_cache_signature(clean_query, new_state)
+    if bilingual:
+        cacheable = False
     candidates = []
     if cacheable and gate_topic:
         with contextlib.closing(get_connection(db_path)) as conn:
@@ -1530,7 +1623,7 @@ def answer_query(
 
     if not local and not cached:
         client, secondary_client, query_vec, embed_tokens = embed_query(
-            clean_query, client, secondary_client, events
+            normalized, client, secondary_client, events
         )
         if candidates:
             cached, stale_ids = _match_cache(candidates, clean_query, query_vec, current_hashes)
@@ -1542,8 +1635,8 @@ def answer_query(
             routed_model = DUAL_OPTIMIZED_MODEL
             routing_reason = "dual_flash_lite"
         retrieval = hybrid_search(
-            clean_query, active_topic=gate_topic or prev_state.get("active_topic"),
-            top_k=top_k, db_path=db_path, client=client, query_vec=query_vec,
+            normalized, active_topic=gate_topic or prev_state.get("active_topic"),
+            top_k=top_k, adaptive=True, db_path=db_path, client=client, query_vec=query_vec,
             baseline_k=BASELINE_TOP_K, policy_hashes=current_hashes,
         )
         retrieval_ms = retrieval["elapsed_ms"]
@@ -1565,7 +1658,7 @@ def answer_query(
         routing_reason = f"clarifying_question_missing_{pending}"
     elif calculation:
         answer, chunks = calculation["answer"], calculation["sources"]
-        model_used = routed_model = "python_calculator"
+        model_used = routed_model = "missing_policy" if calculation["reason"] == "missing_policy" else "python_calculator"
         routing_reason = calculation["reason"]
     elif cached:
         answer, chunks = cached["answer"], cached["sources"]
@@ -1583,15 +1676,15 @@ def answer_query(
             if _load_current_policy_hashes(conn) != current_hashes:
                 raise RuntimeError("Policy changed during this turn. Please retry.")
             try:
-                answer, chunks = _local_answer(conn, new_state)
+                answer, chunks = decision or _local_answer(conn, new_state, normalized)
             except ValueError:
                 # An edited or removed clause must not silently fall back to a stale cap.
-                answer = "I could not verify this rule in the current policy. Please check with HR."
+                answer = MISSING
                 new_state["amount"] = None
                 cacheable = False
                 routing_reason = "unverified_policy"
     else:
-        sys_prompt, user_prompt = _build_optimized_prompt(clean_query, new_state, chunks)
+        sys_prompt, user_prompt = _build_optimized_prompt(normalized, new_state, chunks)
         answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
             _generate_with_retry_and_fallback(
                 client, routed_model, user_prompt, sys_prompt, allow_fallback=not dual_race,
@@ -1599,6 +1692,8 @@ def answer_query(
             )
         )
 
+    if bilingual:
+        answer = localized_reply(clean_query, answer)
     # A policy side question must not consume an outstanding trip clarification.
     if (intent == "international_rules" and prev_state.get("active_topic") == INTERNATIONAL
             and prev_state.get("intent") in TRAVEL_INTENTS

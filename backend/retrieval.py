@@ -192,6 +192,7 @@ def hybrid_search(
     client: genai.Client | None = None,
     query_vec: np.ndarray | None = None,
     baseline_k: int = 0,
+    adaptive: bool = False,
     policy_hashes: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Fuse dense and FTS5 ranks. Only pass policy_hashes from this turn's DB read."""
@@ -257,13 +258,43 @@ def hybrid_search(
         key=lambda item: (-item["score"], -item["dense_score"], item["section_id"])
     )
 
+    selected = select_clauses(query, scored_results, active_topic) if adaptive else scored_results[:top_k]
     return {
         "query": query,
         "active_topic": active_topic,
         "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
-        "results": scored_results[:top_k],
+        "results": selected,
         **({"baseline_results": baseline} if baseline_k else {}),
     }
+
+
+def select_clauses(query, results, topic):
+    """Retain conditions in the same sentence. Expand for ties and compound requests."""
+    if not results:
+        return []
+    words = set(re.findall(r"[a-z]{3,}", query.lower())) - {
+        "the", "and", "can", "for", "what", "how", "are", "does", "limit", "cap", "policy", "claim", "reimbursement", "eligible", "monthly",
+    }
+    groups = ("broadband internet wifi", "desk chair ergonomic monitor", "commute pass transit",
+              "fitness gym wellness", "learning course exam certification", "approval approves manager finance")
+    for group in groups:
+        if words.intersection(group.split()):
+            words.update(group.split())
+    candidates = []
+    for row in results:
+        body = row["content"].split("\n", 1)
+        content = body[-1] if body[0].startswith(("#", "[Policy Section:")) else row["content"]
+        for clause in re.split(r"(?<=\.)\s+|\n+", content.strip()):
+            if clause:
+                hits = len(words.intersection(re.findall(r"[a-z]+", clause.lower())))
+                candidates.append((hits, {**row, "content": clause}))
+    if not candidates:
+        return []
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    # A second clause must add evidence, or be needed to disambiguate a weak match.
+    strong = candidates[0][1]["topic"] == topic and candidates[0][0] > 0
+    expand = not strong or (len(candidates) > 1 and candidates[1][0] > 0)
+    return [row for _, row in candidates[:2 if expand else 1]]
 
 
 if __name__ == "__main__":

@@ -35,6 +35,10 @@ _NUMBERS = (
     "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
 ).split()
 _COUNT = r"(?:\d{1,4}|" + "|".join(_NUMBERS) + r")"
+CROSS_DEPT = re.compile(
+    r"\b(?:cross[- ](?:department(?:al)?|dept)|inter[- ]department(?:al)?|multiple departments|two departments)\b", re.I
+)
+LEARNING = re.compile(r"\b(?:courses?|learning|upskill\w*|training|exams?|certification)\b", re.I)
 _TIER1 = r"\btier[\s‐‑–-]?(?:1|one|i)\b"
 _TIER2 = r"\btier[\s‐‑–-]?(?:2|two|ii)\b"
 _CITIES = {city: "Metro" for city in METRO_CITIES + NCR_CITIES} | {city: "Tier-2" for city in TIER2_CITIES}
@@ -180,10 +184,12 @@ def _travel_inputs(text: str, pending: str | None, overseas: bool) -> _TravelInp
     total = bool(re.search(r"\b(?:total|combined|budget|calculate|altogether|entire|whole)\b", text))
     trip = bool(re.search(r"\btrip\b", text)) and (total or "how much" in text)
     if (tier == "International" or overseas) and re.search(r"\b(?:trip|travel)\b", text):
-        trip = trip or not (hotel and nights is None or meals and days is None)
+        trip = trip or not ((hotel or meals) and nights is None)
     if tier == "International" and days is not None and not meals and nights is None:
         # "London 3 days" supplies per-diem days, not a hotel night count.
         trip = True
+    if meals and not hotel and nights is None and days is not None:
+        trip = False
     return _TravelInputs(city, tier, nights, days, hotel, meals, total, trip)
 
 
@@ -258,18 +264,33 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
     state = dict.fromkeys(STATE_COLUMNS)
     state.update(policy_version=version, amount=amount)
 
+    # Retain the claim type across amount-only corrections without adding state columns.
+    cross = CROSS_DEPT.search(text)
+    correcting = re.fullmatch(r"(?:actually |make it |what about |actually make it )?(?:₹|rs\.?|inr)?\s*[\d,.]+[ ?.]*", text)
+    if old in {"cross_approval", "cross_learning", "foreign_approval"} and correcting and amount is not None:
+        state.update(active_topic=APPROVALS, intent=old)
+        return state
+    if cross and (amount is not None or (approval and not (nights or days))):
+        state.update(active_topic=APPROVALS, intent="cross_learning" if LEARNING.search(text) else "cross_approval",
+                     pending_slot="amount" if amount is None else None)
+        return state
+    if approval and amount is not None and LEARNING.search(text):
+        state.update(active_topic="Upskilling & Exams", intent="learning_vp")
+        return state
     for pattern, topic, intent in (
         (r"broadband|internet|wi-?fi", "Remote & Home Desk", "broadband"),
         (r"desk|chair|ergonomic|monitor", "Remote & Home Desk", "desk"),
-        (r"course|learning|upskill\w*|exam|certification|vp", "Upskilling & Exams", "learning"),
+        (r"course|training|learning|upskill\w*|exam|certification|vp", "Upskilling & Exams", "learning"),
         (r"commut\w*|transit|metro pass", "Local Transit & Fitness", "commute"),
         (r"fitness|wellness|gym", "Local Transit & Fitness", "fitness"),
         (r"payout|settlement|payroll|sla", APPROVALS, "payout"),
     ):
         if re.search(rf"\b(?:{pattern})\b", text):
+            if approval and amount is not None and intent != "learning":
+                intent = "claim_approval"
             if intent == "commute" and "single" in text and "bill" in text and amount is not None:
                 intent = "commute_bill"
-            if intent == "learning" and "vp" in text and amount is not None:
+            if intent == "learning" and ("vp" in text or approval) and amount is not None:
                 intent = "learning_vp"
             state.update(active_topic=topic, intent=intent)
             return state
@@ -290,7 +311,7 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
         text,
     )
     if foreign and approval and amount is not None and not (hotel or meals):
-        state.update(active_topic=APPROVALS, intent="claim_approval")
+        state.update(active_topic=APPROVALS, intent="foreign_approval")
         return state
     if foreign and nights is None and days is None and (guidance or (approval and not followup)):
         if overseas:
