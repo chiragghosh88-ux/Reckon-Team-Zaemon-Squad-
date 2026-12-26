@@ -241,3 +241,48 @@ def test_dashboard_stream_delivers_once_and_keeps_final_ledger(app):
     assert final["savings_pct"] is not None
     assert len(app.ledger(app.a)["recent_turns"]) == 2
     assert calls.call_count == 1
+
+
+@pytest.mark.parametrize("word", ["interantional", "internstional", "international", "foregin", "intl"])
+def test_kolkata_to_overseas_during_rate_limit(app, word):
+    recovered_dual(app, "Hotel limit for Kolkata?")
+    with patch.object(app.models, "generate_content", side_effect=RuntimeError("429 RESOURCE_EXHAUSTED")) as calls:
+        pair = recovered_dual(app, f"what about {word} ?")
+        assert calls.call_count == 2
+        assert pair["savings_pct"] is None
+        for mode in ("baseline", "optimized"):
+            arm = pair[mode]
+            assert arm["state"]["active_topic"] == "International Business Travel"
+            assert arm["state"]["city_tier"] == "International"
+            assert arm["state"]["city"] is arm["state"]["amount"] is None
+            assert arm["state"]["pending_slot"] == "city"
+            assert "Which overseas city" in arm["answer"]
+            assert "Kolkata" not in arm["answer"] and "₹" not in arm["answer"]
+            assert [c["topic"] for c in arm["citations"]] == ["International Business Travel"]
+        london = recovered_dual(app, "London")
+        for mode in ("baseline", "optimized"):
+            assert "16,000" in london[mode]["answer"]
+            assert london[mode]["state"]["city"] == "London"
+
+
+def test_overseas_prompt_and_return_to_domestic(app):
+    dual(app, "Kolkata hotel limit")
+    with patch.object(app.models, "generate_content", wraps=app.models.generate_content) as generate:
+        pair = dual(app, "what about interantional?")
+        prompt = generate.call_args.kwargs
+        assert "Ask which overseas city" in prompt["config"].system_instruction
+        assert "[International Business Travel]" in prompt["contents"]
+        assert "[Domestic Travel & Stay]" not in prompt["contents"]
+        assert pair["baseline"]["state"]["pending_slot"] == "city"
+    assert "12,000" in dual(app, "Singapore")["optimized"]["answer"]
+    domestic = dual(app, "what about domestic?")["optimized"]
+    assert domestic["state"]["pending_slot"] == "city_tier"
+    assert domestic["state"]["city"] is None
+
+
+def test_international_origin_is_not_destination(app):
+    app.query(app.a, "Kolkata trip 3 hotel nights 4 meal days")
+    abroad = app.query(app.a, "international trip from Kolkata")
+    assert abroad["state"]["pending_slot"] == "city"
+    assert abroad["state"]["amount"] is None
+    assert app.query(app.a, "London")["state"]["amount"] == 60000

@@ -1,5 +1,6 @@
 """Small, deterministic reimbursement vocabulary. Preserve numbers and proper names."""
 import re
+from difflib import SequenceMatcher
 import unicodedata
 
 SCOPE = ("I can only help with reimbursement policies for business travel, meals, home offices, "
@@ -78,7 +79,20 @@ _WORDS = {v: k for k, terms in _TERMS.items() for v in (terms.split('|') if '|' 
 _PATTERN = re.compile(r"(?<!\w)(?:" + "|".join(sorted(_WORDS, key=len, reverse=True)) + r")(?!\w)", re.I)
 
 
+def _travel_spelling(match):
+    # Limit typo repair to travel words, never city names, amounts or free-form prose.
+    word = match[0].casefold()
+    if word in {"intl", "int'l", "inter national", "inter-national"}:
+        return "international"
+    for target in ("international", "foreign", "overseas", "domestic"):
+        if word.startswith(target[:2]) and SequenceMatcher(None, word, target).ratio() >= 0.84:
+            return target
+    return match[0]
+
+
 def normalize(query):
+    query = re.sub(r"\b(?:int'l|intl|inter[ -]national|in[a-z]{8,13}|fo[a-z]{4,7}|ov[a-z]{5,8}|do[a-z]{5,8})\b",
+                   _travel_spelling, query, flags=re.I)
     text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in query)
     if not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
         return text, False

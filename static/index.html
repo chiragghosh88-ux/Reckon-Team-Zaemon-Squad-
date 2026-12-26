@@ -1450,7 +1450,7 @@
       const model = result.model_used || result.routed_model || "—";
       const labels = {
         local_fallback: "Local policy fallback", greeting: "Local greeting", out_of_scope: "Local scope check", missing_policy: "Missing policy",
-        python_calculator: "Python calculator", policy_lookup: "Python lookup",
+        python_calculator: "Python calculator", policy_lookup: "Python · Policy lookup",
         clarification_prompt: "Python clarification", security_guardrail: "Python guardrail",
         exact_cache: "Python exact cache", semantic_cache: "Python semantic cache"
       };
@@ -1477,7 +1477,7 @@
         baseCol.className = "dual-col dual-col-baseline";
         const bPrompt = baselineCompare.tokens?.prompt || 0;
         const bTotalTok = bPrompt + (baselineCompare.tokens?.completion || 0);
-        const bFallbackTag = baselineCompare.fallback_triggered
+        const bFallbackTag = baselineCompare.fallback_triggered && baselineCompare.model_used !== "local_fallback"
           ? `<span class="tag amber" title="${escapeHtml(baselineCompare.routed_model)} → ${escapeHtml(baselineCompare.model_used)}">fallback</span>`
           : "";
         baseCol.innerHTML = `
@@ -1500,6 +1500,9 @@
         baseAns.className = "dual-answer";
         baseAns.innerHTML = renderMarkdown(baselineCompare.answer);
         baseCol.appendChild(baseAns);
+        if (baselineCompare.model_used === "local_fallback" && baselineCompare.citations?.length) {
+          baseCol.appendChild(buildCitationTags(baselineCompare.citations));
+        }
         grid.appendChild(baseCol);
 
         // Right Column: RECKON OPTIMIZED

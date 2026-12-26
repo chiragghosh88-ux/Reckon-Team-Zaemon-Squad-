@@ -932,6 +932,9 @@ def _generate_with_retry_and_fallback(
                         events["secondary_switches"] += 1
                         switched_to_secondary = True
                         break
+                    if standard_backup and _is_quota_429_error(exc):
+                        # Do not immediately resubmit to the same rate-limited model and key.
+                        break
                     if _is_retryable_genai_error(exc):
                         if deadline is not None and time.monotonic() >= deadline - 1:
                             raise
@@ -1525,6 +1528,13 @@ def answer_query(
         )
         chunks = retrieval["results"]
         new_state = resolved
+        international = new_state["active_topic"] == INTERNATIONAL
+        if international:
+            # A short destination switch can rank the old domestic clause first.
+            # Pin the active overseas policy and exclude conflicting domestic caps.
+            with contextlib.closing(get_connection(db_path)) as conn:
+                overseas = _section(conn, INTERNATIONAL)
+            chunks = [overseas] + [c for c in chunks if c["topic"] not in (TRAVEL, INTERNATIONAL)][:BASELINE_TOP_K-1]
         domestic = new_state["active_topic"] == TRAVEL
         if domestic and not any(c["topic"] == TRAVEL for c in chunks):
             with contextlib.closing(get_connection(db_path)) as conn:
@@ -1540,6 +1550,12 @@ def answer_query(
             ids = {row["section_id"] for row in required}
             chunks = (required + [row for row in chunks if row["section_id"] not in ids])[:BASELINE_TOP_K]
         sys_prompt, user_prompt = _build_baseline_prompt(normalized, prior_history, chunks)
+        if international:
+            sys_prompt += "\nUse only international travel rates. Earlier domestic cities and rates do not apply."
+            if new_state["pending_slot"] == "city":
+                sys_prompt += " The overseas destination is missing. Ask which overseas city, without quoting rates."
+            elif new_state["city"]:
+                user_prompt += "\nCurrent overseas destination: " + new_state["city"]
         if domestic and new_state["city_tier"] in ("Metro", "Tier-2"):
             sys_prompt += f"\nResolved domestic destination tier for this turn: {new_state['city_tier']}."
         if bilingual:
@@ -1561,7 +1577,6 @@ def answer_query(
 
         resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
         new_state["active_topic"] = new_state["active_topic"] or resolved_topic
-        new_state["pending_slot"] = None
         costs = _calculate_stage_costs(
             mode="baseline",
             model_used=model_used,
@@ -1709,6 +1724,9 @@ def answer_query(
 
     if pending:
         answer = QUESTIONS[pending]
+        if pending == "city" and new_state["active_topic"] == INTERNATIONAL:
+            with contextlib.closing(get_connection(db_path)) as conn:
+                chunks = [_section(conn, INTERNATIONAL)]
         model_used = routed_model = "clarification_prompt"
         routing_reason = f"clarifying_question_missing_{pending}"
     elif calculation:
@@ -1771,7 +1789,7 @@ def answer_query(
         context_tokens=context_tokens,
         baseline_context_tokens=math.ceil((history_chars + len(clean_query)) / 4),
         baseline_embed_tokens=_estimate_tokens(clean_query),
-        retrieved=(recovering and bool(chunks)) or retrieval_ms is not None or model_used == "policy_lookup",
+        retrieved=((recovering or pending == "city") and bool(chunks)) or retrieval_ms is not None or model_used == "policy_lookup",
         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
         embed_tokens=embed_tokens, baseline_prompt_tokens=baseline_prompt_tokens,
         baseline_completion_tokens=completion_tokens or _estimate_tokens(answer),

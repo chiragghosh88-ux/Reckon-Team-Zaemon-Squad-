@@ -147,7 +147,14 @@ class _TravelInputs:
 def _trip_location(text: str, pending: str | None, overseas: bool) -> tuple[str | None, str | None]:
     # A departure city must not set the destination or the reimbursement band.
     target = re.split(r"\bfrom [a-z.' -]+? to ", text, maxsplit=1)[-1]
+    # On an international request a domestic origin is not a destination.
+    if _FOREIGN.search(text):
+        target = re.sub(rf"\bfrom\s+(?:{_CITY_PATTERN.pattern})\b", "", target)
     city, tier = _location(target)
+    if tier in ("Metro", "Tier-2") and _FOREIGN.search(text):
+        return None, "International"
+    if not tier and re.search(r"\b(?:domestic|within india)\b", text):
+        return None, None
     if tier or not (_FOREIGN.search(text) or overseas):
         return city, tier
 
@@ -160,7 +167,7 @@ def _trip_location(text: str, pending: str | None, overseas: bool) -> tuple[str 
     name = text.strip(" .!?") if pending == "city" else ""
     if place:
         name = place[1].strip(".")
-    reserved = rf"\b(?:{_COUNT}|days?|nights?|meals?|hotels?|trip|international|abroad|forex|visa|it|inr)\b"
+    reserved = rf"\b(?:{_COUNT}|days?|nights?|meals?|hotels?|trip|international|foreign|overseas|abroad|forex|visa|it|inr|what|about|city|india|which|domestic)\b"
     if re.fullmatch(r"[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2}", name) and not re.search(reserved, name):
         return name.title(), "International"
     return None, "International" if _FOREIGN.search(text) else None
@@ -209,6 +216,8 @@ def _trip_turn(
         if city or tier != prev.get("city_tier"):
             state["city"] = city
         state["city_tier"] = tier
+    elif re.search(r"\b(?:domestic|within india)\b", text) and prev.get("city_tier") == "International":
+        state.update(city=None, city_tier=None)
     elif re.search(r"\b(?:destination|city (?:to|from)|(?:a different|another|new) city|hotel in|stay in|travell?ing to)\b", text):
         state.update(city=None, city_tier="International" if prev.get("active_topic") == INTERNATIONAL else None)
     if nights is not None:
@@ -307,6 +316,8 @@ def resolve_turn(prev: dict[str, Any], query: str, version: str) -> dict[str, An
 
     correction = bool(re.search(r"\b(?:actually|instead|change|make|meant|sorry|what about|what if)\b", text))
     followup = bool(re.search(r"\b(?:that|it|this|those|what about|and|what if)\b", text))
+    if overseas and not tier and re.search(r"\b(?:domestic|within india)\b", text):
+        return _trip_turn(prev, text, inputs, version)
     foreign = tier == "International" or (overseas and not tier)
     guidance = re.search(
         r"\b(?:flights?|airfare|visas?|forex|exchange rate|currency|polic(?:y|ies)|guidelines|rules|thresholds?)\b",
