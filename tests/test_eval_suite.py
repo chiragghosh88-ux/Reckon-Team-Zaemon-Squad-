@@ -22,10 +22,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from backend.config import (  # noqa: E402
-    BASELINE_INPUT_PER_1M,
+    FAST_INPUT_PER_1M,
     GEMINI_API_KEY,
     BASELINE_MODEL,
-    BASELINE_OUTPUT_PER_1M,
+    FAST_OUTPUT_PER_1M,
     LITE_MODEL,
     POLICIES_PATH,
     STRONG_MODEL,
@@ -276,7 +276,7 @@ class ReckonEvalTests(unittest.TestCase):
         self.assertFalse(r2["cache_hit"])
         self.assertIn("7,000", r2["answer"])
 
-    def test_503_retry_and_baseline_rate_preservation(self) -> None:
+    def test_503_retry_and_served_lite_rate(self) -> None:
         sleeps: list[float] = []
 
         class FlakyModels(PolicyAwareMockModels):
@@ -305,7 +305,7 @@ class ReckonEvalTests(unittest.TestCase):
         self.assertEqual(res["routed_model"], BASELINE_MODEL)
         self.assertEqual(len(sleeps), 1)
         expected_llm = round(
-            (res["tokens"]["prompt"] * BASELINE_INPUT_PER_1M + res["tokens"]["completion"] * BASELINE_OUTPUT_PER_1M)
+            (res["tokens"]["prompt"] * FAST_INPUT_PER_1M + res["tokens"]["completion"] * FAST_OUTPUT_PER_1M)
             / 1_000_000,
             8,
         )

@@ -74,14 +74,11 @@ USD_TO_INR = _env_float("RECKON_USD_TO_INR", 92.94)
 # 3.8 and 3.6 Flash introductory rates end December 31, 2026.
 _flash_input, _flash_output = ((0.75, 3.75) if datetime.now(timezone.utc).year <= 2026
                                else (1.50, 7.50))
-# Vector storage and reranking remain modeled baseline costs.
+# Both paths use local SQLite and the same embedding model.
 BASELINE_INPUT_PER_1M = _env_float("RECKON_BASELINE_INPUT_PER_1M", _flash_input * USD_TO_INR)
 BASELINE_OUTPUT_PER_1M = _env_float("RECKON_BASELINE_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
 BACKUP_INPUT_PER_1M = _env_float("RECKON_BACKUP_INPUT_PER_1M", _flash_input * USD_TO_INR)
 BACKUP_OUTPUT_PER_1M = _env_float("RECKON_BACKUP_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
-BASELINE_PINECONE_PER_QUERY = _env_float("RECKON_BASELINE_PINECONE_PER_QUERY", 0.001487)
-BASELINE_COHERE_RERANK_PER_SEARCH = _env_float("RECKON_BASELINE_COHERE_PER_SEARCH", 0.18588)
-BASELINE_EMBED_PER_1M = _env_float("RECKON_BASELINE_EMBED_PER_1M", 12.08)
 
 # Optimized tiers (gemini-3.5-flash-lite / gemini-3.8-flash + local SQLite RRF + DO 4GB VM)
 FAST_INPUT_PER_1M = _env_float("RECKON_FAST_INPUT_PER_1M", 0.30 * USD_TO_INR)

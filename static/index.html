@@ -1256,7 +1256,7 @@
       const hasOpt = cumulative ? Boolean(optLedger?.turn_count) : Boolean(activeTurnData?.optimizedStages);
       const baseTotal = safeNum(cumulative ? baseLedger?.total_cost_inr : activeTurnData?.baseTotal);
       const optTotal = safeNum(cumulative ? optLedger?.total_cost_inr : activeTurnData?.optTotal);
-      const unequal = cumulative && baseLedger?.turn_count !== optLedger?.turn_count;
+      const unequal = cumulative && (hasBase || hasOpt) && (cumulativeData?.comparable === false || baseLedger?.turn_count !== optLedger?.turn_count);
       const compare = hasBase && hasOpt && !unequal;
       const difference = (b, o) => compare ? Number((b - o).toFixed(8)) : null;
       const saving = difference(baseTotal, optTotal);
@@ -1267,7 +1267,7 @@
       el("base-label").textContent = estimated ? "Est. baseline" : "Baseline spend";
       el("stage-caption").textContent = estimated
         ? "Baseline costs are estimated. Use Dual Race to run both models."
-        : unequal ? "Savings are hidden because the two modes have different turn counts." : "";
+        : unequal ? "Savings require matched Dual Race turns." : "INR estimates include local processing and infrastructure. No external vector or reranking fees.";
       renderStackedBars(baseStages, optStages, baseTotal, optTotal);
       const baseUnits = cumulative ? baseLedger?.context_tokens : activeTurnData?.baseContext;
       const optUnits = cumulative ? optLedger?.context_tokens : activeTurnData?.optContext;

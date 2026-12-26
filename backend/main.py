@@ -361,10 +361,8 @@ def get_ledger(
                 COALESCE(SUM(CASE WHEN mode = 'baseline' THEN 1 ELSE 0 END), 0) AS baseline_turns,
                 COALESCE(AVG(CASE WHEN mode = 'optimized' THEN total_cost_inr END), 0.0) AS avg_optimized_cost_inr,
                 COALESCE(AVG(CASE WHEN mode = 'baseline' THEN total_cost_inr END), 0.0) AS avg_baseline_cost_inr,
-                COALESCE(SUM(CASE WHEN mode = 'optimized'
-                    THEN baseline_equivalent_cost_inr - total_cost_inr END), 0.0) AS total_saved_inr,
-                COALESCE(SUM(CASE WHEN mode = 'optimized'
-                    THEN baseline_equivalent_cost_inr END), 0.0) AS sum_baseline_equiv_inr,
+                COUNT(DISTINCT race_id) AS races,
+                COUNT(race_id) AS paired_rows,
                 COALESCE(SUM(CASE WHEN mode = 'optimized' AND cache_hit = 1 THEN 1 ELSE 0 END), 0) AS opt_cache_hits
             FROM cost_ledger {where}
             """,
@@ -377,13 +375,9 @@ def get_ledger(
     total_turns = int(agg["total_turns"])
     optimized_turns = int(agg["optimized_turns"])
     baseline_turns = int(agg["baseline_turns"])
-    total_saved = float(agg["total_saved_inr"])
-    sum_baseline_equiv = float(agg["sum_baseline_equiv_inr"])
-    overall_savings_pct = (
-        round((total_saved / sum_baseline_equiv) * 100.0, 2)
-        if sum_baseline_equiv > 0
-        else 0.0
-    )
+    # Equal counts alone can mix unrelated standalone queries or two failed races.
+    comparable = bool(total_turns and agg["paired_rows"] == total_turns == 2 * agg["races"]
+                      and baseline_turns == optimized_turns)
     cache_hit_rate_pct = (
         round((int(agg["opt_cache_hits"]) / optimized_turns) * 100.0, 2)
         if optimized_turns > 0
@@ -392,12 +386,11 @@ def get_ledger(
 
     dual_base_total = baseline_ledger["total_cost_inr"]
     dual_opt_total = optimized_ledger["total_cost_inr"]
-    if dual_base_total > 0 and baseline_turns == optimized_turns:
+    if dual_base_total > 0 and comparable:
         dual_net_saved = round(dual_base_total - dual_opt_total, 8)
         dual_savings_pct = round((dual_net_saved / dual_base_total) * 100.0, 2)
     else:
-        dual_net_saved = round(total_saved, 8)
-        dual_savings_pct = overall_savings_pct
+        dual_net_saved = dual_savings_pct = None
 
     return {
         "recent_turns": [dict(r) for r in recent_rows],
@@ -412,6 +405,7 @@ def get_ledger(
             "cache_hit_rate_pct": cache_hit_rate_pct,
         },
         "dual_summary": {
+            "comparable": comparable,
             "baseline_ledger": baseline_ledger,
             "optimized_ledger": optimized_ledger,
             "net_saved_inr": dual_net_saved,

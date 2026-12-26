@@ -117,3 +117,18 @@ def test_cross_department_amount_followups(app):
     assert q["state"]["pending_slot"] == "amount"
     assert "Finance approval" in app.query(app.a, "₹4,000")["answer"]
     assert "VP approval" in app.query(app.a, "Actually make it ₹27,000")["answer"]
+
+
+def test_comparison_uses_only_executed_services_and_matched_turns(app):
+    pair = dual(app, "What is my monthly broadband cap?")
+    for side in ("baseline", "optimized"):
+        costs = pair[side]["cost_breakdown_inr"]
+        assert costs["stage_03_vectordb"] == costs["stage_05_reranking"] == 0
+        assert round(sum(costs.values()), 8) == pair[side]["total_turn_cost_inr"]
+    ledger = app.ledger(app.a)["dual_summary"]
+    assert ledger["comparable"] and ledger["net_saved_inr"] == pair["delta_inr"]
+    app.query(app.a, "Kolkata", "optimized")
+    app.query(app.a, "What is my broadband cap?", "baseline")
+    mixed = app.ledger(app.a)["dual_summary"]
+    assert not mixed["comparable"]
+    assert mixed["overall_savings_pct"] is None

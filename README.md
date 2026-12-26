@@ -92,7 +92,7 @@ Open **Benchmarks** in the ledger to see the bundled local measurement and downl
 For a live run, configure `ADMIN_API_KEY` and `GEMINI_API_KEY` in the server's private `.env` and restart. Enter only the admin key in **Benchmarks** and select **Run live benchmark**. This spends Gemini quota. Keep the page open and download the results before reloading. Production sessions and costs are excluded. The server runs a fixed subprocess with temporary databases, a loopback port and a ten-minute timeout. Run locally with one Uvicorn worker.
 
 - `POST /api/benchmarks/live` requires the admin header. It scores the ten built-in questions per mode against expected keywords and policy sections. If you change the policy, review those expectations too.
-- The following burst is 100 concurrent optimized HTTP requests across five RAG prompts with distinct session IDs. Provider throttling can raise errors. Percentiles use successes only and exclude failed requests. Costs use configured rates for all eight stages, including hypothetical baseline services. They are not provider invoices.
+- The following burst is 100 concurrent optimized HTTP requests across five RAG prompts with distinct session IDs. Provider throttling can raise errors. Percentiles use successes only and exclude failed requests. Costs use configured rates for all eight stages, including local infrastructure allocations. They are not provider invoices.
 - The equivalent terminal commands are `python -m tests.performance --live` and `python -m tests.performance --local`. Each prints JSON.
 
 ## Employee sessions and admin access
@@ -168,7 +168,7 @@ python tests/load_test.py --profile rag --mode baseline
 python tests/load_test.py --profile rag --mode optimized
 ```
 
-The live evaluation runs the same ten sequential turns for each mode in an isolated database. It fails if the key is absent. The HTTP driver sends one burst of 100 simultaneous requests across five repeated RAG questions. Use `--profile mixed` for both RAG and arithmetic. Baseline and optimized runs are independent. The comparison UI shares one embedding within a paired request while pricing each side as a standalone turn.
+The live evaluation runs the same ten sequential turns for each mode in an isolated database. It fails if the key is absent. The HTTP driver sends one burst of 100 simultaneous requests across five repeated RAG questions. Use `--profile mixed` for both RAG and arithmetic. Baseline and optimized runs are independent. The comparison UI shares one embedding within a paired request while pricing each side as a standalone turn. Both use the same embedding rate and SQLite. Stages 03 and 05 have no separate service fee. Cumulative savings require complete, paired Dual Race requests.
 
 ### Local SQLite and calculator measurements
 
@@ -190,7 +190,7 @@ The isolated loopback process indexes the actual policy markdown in a temporary 
 
 - `http_ms` covers synchronized release through HTTP response, including server queuing and persistence. `retrieval_ms` times hybrid search after vector creation. It excludes turns that skipped retrieval. Both use nearest-rank P50, P95 and P99 for successes only. The default FastAPI thread pool can queue requests even with 100 HTTP clients in flight.
 - Errors count against all attempts. An empty latency sample has null percentiles. The driver exits nonzero on any error. Provider events count retries, model fallback and secondary-key switches visible to the application. They exclude retries hidden inside the SDK.
-- Averages apply to successful turns. LLM output includes reported reasoning tokens. `estimated_usage_turns` flags missing model usage metadata. Embedding counts are character-based estimates. INR amounts use the configured eight-stage rate card, including modeled baseline services and infrastructure. They are not invoice totals.
+- Averages apply to successful turns. LLM output includes reported reasoning tokens. `estimated_usage_turns` flags missing model usage metadata. Embedding counts are character-based estimates. INR amounts use the configured eight-stage rate card, including infrastructure allocations. They are not invoice totals.
 - Policy chunks and normalized matrices are shared read-only. Keyword ranks are keyed by an opaque digest and bounded to 256 entries per database. A WAL version change triggers a SHA-256 check before reusing content. Each employee’s answer cache also checks the conversation state, session, and policy version. The server verifies the policy hashes again before saving a turn.
 
 ---

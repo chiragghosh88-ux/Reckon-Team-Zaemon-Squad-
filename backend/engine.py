@@ -16,6 +16,7 @@ import re
 import sqlite3
 import threading
 import time
+from uuid import uuid4
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,12 +29,9 @@ try:
     from backend.language import quick_reply, normalize, localized_reply, MISSING
     from backend.config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
-        BASELINE_COHERE_RERANK_PER_SEARCH,
-        BASELINE_EMBED_PER_1M,
         BASELINE_INPUT_PER_1M,
         BASELINE_MODEL,
         BASELINE_OUTPUT_PER_1M,
-        BASELINE_PINECONE_PER_QUERY,
         BASELINE_TOP_K,
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
@@ -78,12 +76,9 @@ except ImportError:
     from language import quick_reply, normalize, localized_reply, MISSING
     from config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
-        BASELINE_COHERE_RERANK_PER_SEARCH,
-        BASELINE_EMBED_PER_1M,
         BASELINE_INPUT_PER_1M,
         BASELINE_MODEL,
         BASELINE_OUTPUT_PER_1M,
-        BASELINE_PINECONE_PER_QUERY,
         BASELINE_TOP_K,
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
@@ -917,7 +912,7 @@ def _migrate_state(conn: sqlite3.Connection) -> None:
     tables = {
         "session_state": STATE_COLUMNS,
         "semantic_cache": {"signature": "TEXT", "session_id": "TEXT"},
-        "cost_ledger": {"context_tokens": "INTEGER"},  # NULL means a pre-metering turn.
+        "cost_ledger": {"context_tokens": "INTEGER", "race_id": "TEXT"},  # NULL means a pre-metering turn.
     }
 
     def missing():
@@ -1171,15 +1166,16 @@ def _calculate_stage_costs(
         prompt = baseline_prompt_tokens if estimate else prompt_tokens
         completion = baseline_completion_tokens if estimate else completion_tokens
         search = not blocked and (estimate or retrieved)
+        embed_rate = OPTIMIZED_EMBED_PER_1M
         if baseline:
-            embed_rate = BASELINE_EMBED_PER_1M
             context_rate = BASELINE_CONTEXT_PER_1K_TOKENS
-            if not estimate and model_used == DUAL_BACKUP_MODEL:
+            if not estimate and model_used == LITE_MODEL:
+                in_rate, out_rate = FAST_INPUT_PER_1M, FAST_OUTPUT_PER_1M
+            elif not estimate and model_used == DUAL_BACKUP_MODEL:
                 in_rate, out_rate = BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M
             else:
                 in_rate, out_rate = BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
         else:
-            embed_rate = OPTIMIZED_EMBED_PER_1M
             context_rate = OPTIMIZED_CONTEXT_PER_1K_TOKENS
             if model_used == STRONG_MODEL:
                 in_rate, out_rate = REASONING_INPUT_PER_1M, REASONING_OUTPUT_PER_1M
@@ -1191,9 +1187,9 @@ def _calculate_stage_costs(
         lines = {
             "stage_01_ingestion": 0 if blocked else KB_EST_TOKENS * embed_rate / (1_000_000 * monthly),
             "stage_02_embeddings": 0 if blocked else embed * embed_rate / 1_000_000,
-            "stage_03_vectordb": BASELINE_PINECONE_PER_QUERY if baseline and search else 0,
+            "stage_03_vectordb": 0,  # Local SQLite is covered by retrieval and infra.
             "stage_04_retrieval": STAGE_04_LOCAL_RETRIEVAL_PER_QUERY if search else 0,
-            "stage_05_reranking": BASELINE_COHERE_RERANK_PER_SEARCH if baseline and search else 0,
+            "stage_05_reranking": 0,
             "stage_06_context": 0 if blocked else context * context_rate / 1_000,
             "stage_07_llm": (prompt * in_rate + completion * out_rate) / 1_000_000 if generation else 0,
             "stage_08_infra": INFRA_PER_TURN,
@@ -1288,6 +1284,7 @@ def _record_cost_ledger(
     context_tokens: int,
     costs: dict[str, Any],
     latency_ms: float,
+    race_id: str | None = None,
 ) -> None:
     conn.execute(
         """
@@ -1297,8 +1294,8 @@ def _record_cost_ledger(
             stage_01_ingestion, stage_02_embeddings, stage_03_vectordb,
             stage_04_retrieval, stage_05_reranking, stage_06_context,
             stage_07_llm, stage_08_infra, total_cost_inr,
-            baseline_equivalent_cost_inr, savings_pct, latency_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            baseline_equivalent_cost_inr, savings_pct, latency_ms, race_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             session_id,
@@ -1321,7 +1318,7 @@ def _record_cost_ledger(
             costs["total_cost_inr"],
             costs["baseline_equivalent_cost_inr"],
             costs["savings_pct"],
-            latency_ms,
+            latency_ms, race_id,
         ),
     )
 
@@ -1368,6 +1365,7 @@ def answer_query(
     events: Counter | None = None,
     embed_query: Callable = _embed_query,
     dual_race: bool = False,
+    race_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute either optimized RAG (state + guarded cache + routing) or baseline RAG."""
     t0 = time.perf_counter()
@@ -1429,7 +1427,7 @@ def answer_query(
             if not blocked:
                 _record_exchange(conn, session_id, clean_query, guard_answer)
             _record_cost_ledger(
-                conn,
+                conn, race_id=race_id,
                 session_id=session_id,
                 mode=mode,
                 query="[blocked]" if blocked else clean_query,
@@ -1538,7 +1536,7 @@ def answer_query(
             _record_exchange(conn, session_id, clean_query, answer)
             _save_session_state(conn, session_id, new_state)
             _record_cost_ledger(
-                conn,
+                conn, race_id=race_id,
                 session_id=session_id,
                 mode="baseline",
                 query=clean_query,
@@ -1732,7 +1730,7 @@ def answer_query(
                  answer, json.dumps(hashes), json.dumps(chunks), model_used, signature),
             )
         _record_cost_ledger(
-            conn, session_id=session_id, mode="optimized", query=clean_query,
+            conn, race_id=race_id, session_id=session_id, mode="optimized", query=clean_query,
             model_used=model_used, cache_hit=cached is not None, prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens, embed_tokens=embed_tokens,
             context_tokens=context_tokens, costs=costs, latency_ms=latency_ms,
@@ -1795,6 +1793,7 @@ async def run_dual_chat(
             return shared
 
     _, baseline_id, optimized_id = session_namespaces(session_id)
+    race_id = uuid4().hex
     baseline_task = asyncio.to_thread(
         answer_query,
         query,
@@ -1804,7 +1803,7 @@ async def run_dual_chat(
         client,
         sleep_fn,
         embed_query=paired_embed,
-        dual_race=True,
+        dual_race=True, race_id=race_id,
     )
     optimized_task = asyncio.to_thread(
         answer_query,
@@ -1815,7 +1814,7 @@ async def run_dual_chat(
         client,
         sleep_fn,
         embed_query=paired_embed,
-        dual_race=True,
+        dual_race=True, race_id=race_id,
     )
     pair = await asyncio.gather(baseline_task, optimized_task, return_exceptions=True)
     failures = [item for item in pair if isinstance(item, BaseException)]
