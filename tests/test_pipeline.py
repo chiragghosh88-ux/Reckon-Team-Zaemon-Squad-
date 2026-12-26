@@ -221,3 +221,23 @@ def test_backup_has_time_even_after_slow_primary():
         assert health.backup_first()
         now[0] += 121
         assert not health.backup_first()
+
+
+def test_dashboard_stream_delivers_once_and_keeps_final_ledger(app):
+    import json
+    import time
+    generate = app.models.generate_content
+    def slow_flash(**kwargs):
+        time.sleep(.15)
+        return generate(**kwargs)
+    with patch.object(app.models, "generate_content", side_effect=slow_flash) as calls:
+        response = app.http.post("/api/chat/dual", headers=app.a, json={
+            "session_id": "alice", "query": "Chennai hotel limit?", "local_fallback": True, "stream": True,
+        })
+    assert response.status_code == 200
+    early, final = map(json.loads, response.text.splitlines())
+    assert "6,500" in early["partial"]["answer"]
+    assert early["partial"] == final["optimized"]
+    assert final["savings_pct"] is not None
+    assert len(app.ledger(app.a)["recent_turns"]) == 2
+    assert calls.call_count == 1

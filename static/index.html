@@ -1141,8 +1141,27 @@
     }
     const el = (id) => document.getElementById(id);
 
-    async function fetchJson(url, payload) {
+    async function fetchJson(url, payload, onFirst) {
       const res = await employeeRequest(url, payload);
+      if (res.ok && onFirst && res.headers.get("content-type")?.includes("application/x-ndjson")) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const {done, value} = await reader.read();
+          buffer += decoder.decode(value, {stream: !done});
+          const lines = buffer.split("\n");
+          buffer = done ? "" : lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const event = JSON.parse(line);
+            if (event.error) throw new Error(event.error);
+            if (event.partial) onFirst(event.partial);
+            else return event;
+          }
+          if (done) throw new Error("Comparison interrupted. Please retry.");
+        }
+      }
       const raw = await res.text();
       let data = {};
       if (raw) {
@@ -1476,6 +1495,7 @@
           </div>
         `;
         if (baselineCompare.unavailable) baseCol.querySelector(".dual-col-stats").textContent = "No response";
+        if (baselineCompare.pending) baseCol.querySelector(".dual-col-stats").textContent = "Waiting for Gemini…";
         const baseAns = document.createElement("div");
         baseAns.className = "dual-answer";
         baseAns.innerHTML = renderMarkdown(baselineCompare.answer);
@@ -1509,6 +1529,7 @@
           </div>
         `;
         if (primary.unavailable) optCol.querySelector(".dual-col-stats").textContent = "No response";
+        if (primary.pending) optCol.querySelector(".dual-col-stats").textContent = "Running…";
         const optAns = document.createElement("div");
         optAns.className = "dual-answer";
         optAns.innerHTML = renderMarkdown(primary.answer);
@@ -1531,7 +1552,9 @@
         if (dualSavings.delta_inr === 0 && primary.tokens?.prompt === 0 && baselineCompare.tokens?.prompt === 0) {
           savingsBar.textContent = "Both handled locally · 0 LLM tokens · ₹0 inference · ₹0 difference";
         }
-        if ([baselineCompare, primary].some(arm => arm.model_used === "local_fallback")) {
+        if (baselineCompare.pending || primary.pending) {
+          savingsBar.textContent = "Comparison in progress · Savings appear when both answers arrive";
+        } else if ([baselineCompare, primary].some(arm => arm.model_used === "local_fallback")) {
           const failed = [baselineCompare, primary].filter(arm => arm.model_used === "local_fallback");
           const reasons = [["429", "rate limit (429)"], ["503", "unavailable (503)"],
                            ["504", "gateway timeout (504)"], ["timeout", "request timed out"]]
@@ -1574,6 +1597,19 @@
 
       stream.appendChild(card);
       scrollChatToBottom();
+      return card;
+    }
+
+    function showFirstArm(arm) {
+      removeLoadingCard();
+      const baseReady = arm.mode === "baseline";
+      const pending = {pending: true, mode: baseReady ? "optimized" : "baseline",
+        model_used: el(baseReady ? "lite-version" : "base-version").textContent,
+        answer: "Temporary failures are retried automatically."};
+      const card = appendAssistantCard(baseReady ? pending : arm, baseReady ? arm : pending,
+        {delta_inr: null, savings_pct: null});
+      card.id = "loading-indicator";
+      if (!baseReady) updateStatePills(arm.state);
     }
 
     async function refreshLedger() {
@@ -1658,7 +1694,7 @@
 
       try {
         if (currentMode === "dual") {
-          const data = await fetchJson("/api/chat/dual", { query: clean, allow_partial: true, local_fallback: true });
+          const data = await fetchJson("/api/chat/dual", { query: clean, allow_partial: true, local_fallback: true, stream: true }, showFirstArm);
           removeLoadingCard();
           appendAssistantCard(data.optimized, data.baseline, {
             delta_inr: data.delta_inr,

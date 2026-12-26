@@ -1840,6 +1840,7 @@ async def run_dual_chat(
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_partial: bool = False,
     local_fallback: bool = False,
+    on_first: Callable | None = None,
 ) -> dict[str, Any]:
     """Run baseline and optimized pipelines concurrently in isolated session namespaces."""
     ensure_engine_tables(db_path)
@@ -1885,7 +1886,13 @@ async def run_dual_chat(
         events=attempts[1], embed_query=paired_embed,
         dual_race=True, race_id=race_id,
     )
-    pair = await asyncio.gather(baseline_task, optimized_task, return_exceptions=True)
+    async def run_arm(task):
+        result = await task
+        if on_first:
+            on_first(result)
+        return result
+
+    pair = await asyncio.gather(run_arm(baseline_task), run_arm(optimized_task), return_exceptions=True)
     failures = [item for item in pair if isinstance(item, BaseException)]
     if failures and local_fallback and all(
         isinstance(exc, Exception) and _is_retryable_genai_error(exc) for exc in failures

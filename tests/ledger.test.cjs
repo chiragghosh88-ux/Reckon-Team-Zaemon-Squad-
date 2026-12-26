@@ -97,3 +97,25 @@ test("local recovery displays costs without a Gemini savings figure", () => {
   assert.equal(result.text("kpi-reduction"), "—");
   assert.equal(result.text("kpi-net-saved"), "—");
 });
+
+test("a split Hindi answer appears before the final comparison without resending", async () => {
+  const source = script.slice(script.indexOf("async function fetchJson"), script.indexOf("function scrollChatToBottom"));
+  const first = {answer: "चेन्नई ₹6,500", mode: "optimized"};
+  const stream = JSON.stringify({partial:first}) + "\n" + JSON.stringify({savings_pct:85}) + "\n";
+  let requests = 0;
+  const parts = [...Buffer.from(stream)];
+  const seen = [];
+  const fetchJson = vm.runInNewContext(source + "\nfetchJson", {TextDecoder, employeeRequest:async () => {
+    requests++;
+    return {ok:true, headers:{get:()=>"application/x-ndjson"}, body:{getReader:()=>({
+      read:async ()=>parts.length ? {value:Uint8Array.of(parts.shift()),done:false} : {done:true}
+    })}};
+  }});
+  const data = await fetchJson("/api/chat/dual", {}, arm => {
+    assert.ok(parts.length > 0);
+    seen.push(arm.answer);
+  });
+  assert.equal(requests, 1);
+  assert.deepEqual(seen, [first.answer]);
+  assert.equal(data.savings_pct, 85);
+});

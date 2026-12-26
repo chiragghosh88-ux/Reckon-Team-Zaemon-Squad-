@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from html import escape
 from collections import Counter
@@ -16,7 +17,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -129,6 +130,7 @@ class ChatRequest(BaseModel):
 class DualChatRequest(BaseModel):
     allow_partial: bool = False
     local_fallback: bool = False
+    stream: bool = False
     session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
 
@@ -265,16 +267,45 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
     try:
         if not quick_reply(clean_query):
             _ensure_kb_ready()
-        dual = await run_dual_chat(
-            allow_partial=req.allow_partial, local_fallback=req.local_fallback,
-            session_id=sid,
-            db_path=DB_PATH,
-            query=clean_query,
-        )
+        args = dict(allow_partial=req.allow_partial, local_fallback=req.local_fallback,
+                    session_id=sid, db_path=DB_PATH, query=clean_query)
+        # Snapshot storage must commit both rows before returning HTTP success.
+        if req.stream and not getattr(app.state, "shared_storage", False):
+            return StreamingResponse(_stream_dual(args), media_type="application/x-ndjson",
+                                     headers={**dict(response.headers), "X-Accel-Buffering": "no"})
+        dual = await run_dual_chat(**args)
     except Exception as exc:  # noqa: BLE001
         _raise_http_for_engine_error(exc)
         raise
 
+    return _dual_response(dual)
+
+
+async def _stream_dual(args):
+    """Emit the first completed arm immediately, then the same final JSON as non-streaming."""
+    first = asyncio.get_running_loop().create_future()
+
+    def publish(arm):
+        if not first.done():
+            first.set_result(arm)
+
+    task = asyncio.create_task(run_dual_chat(**args, on_first=publish))
+    try:
+        await asyncio.wait((first, task), return_when=asyncio.FIRST_COMPLETED)
+        if first.done() and not task.done():
+            yield json.dumps({"partial": _format_chat_response(first.result())}) + "\n"
+        yield json.dumps(_dual_response(await task)) + "\n"
+    except Exception as exc:
+        logger.warning("Dual stream failed (%s)", type(exc).__name__)
+        yield json.dumps({"error": "Comparison interrupted. Please retry."}) + "\n"
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+def _dual_response(dual):
     return {
         "query": dual["query"],
         "session_id": dual["session_id"],
