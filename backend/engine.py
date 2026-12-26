@@ -50,7 +50,7 @@ try:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS,
+        LLM_TIMEOUT_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -97,7 +97,7 @@ except ImportError:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS,
+        LLM_TIMEOUT_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -816,6 +816,28 @@ def _call_generate_with_timeout(
         executor.shutdown(wait=False, cancel_futures=True)
 
 
+class FlashHealth:
+    """A warm worker remembers provider availability only, never user or chat data."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._until = 0.0
+
+    def backup_first(self):
+        with self._lock:
+            return time.monotonic() < self._until
+
+    def record(self, model, success):
+        with self._lock:
+            if model == DUAL_BASELINE_MODEL:
+                self._until = 0.0 if success else time.monotonic() + 120
+            elif not success:
+                # A failing backup is no reason to keep favouring it.
+                self._until = 0.0
+
+
+_flash_health = FlashHealth()
+
+
 def _generate_with_retry_and_fallback(
     client: genai.Client,
     model: str,
@@ -825,6 +847,7 @@ def _generate_with_retry_and_fallback(
     base_delay: float = LLM_BASE_DELAY_SEC,
     allow_fallback: bool = True,
     standard_backup: bool = False,
+    health: FlashHealth | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     secondary_client: genai.Client | None = None,
     events: Counter | None = None,
@@ -834,6 +857,9 @@ def _generate_with_retry_and_fallback(
     models_to_try = [model]
     if standard_backup:
         models_to_try.append(DUAL_BACKUP_MODEL)
+        if health and health.backup_first():
+            models_to_try.reverse()
+            events["backup_first"] += 1
     elif allow_fallback and model != LITE_MODEL:
         models_to_try.append(LITE_MODEL)
 
@@ -841,7 +867,7 @@ def _generate_with_retry_and_fallback(
     fallback_triggered = False
 
     # Bound the combined wait across retries and model switches in Dual Race.
-    deadline = time.monotonic() + 24 if not allow_fallback else None
+    deadline = time.monotonic() + DUAL_BUDGET_MS / 1000 if not allow_fallback else None
     for idx, target_model in enumerate(models_to_try):
         if idx > 0:
             fallback_triggered = True
@@ -863,10 +889,10 @@ def _generate_with_retry_and_fallback(
             switched_to_secondary = False
             for attempt in range(model_retries + 1):
                 try:
-                    timeout = min(10000, LLM_TIMEOUT_MS) if standard_backup and idx == 0 else LLM_TIMEOUT_MS
+                    timeout = DUAL_ATTEMPT_MS if deadline is not None else LLM_TIMEOUT_MS
                     if deadline is not None:
                         remaining = int((deadline - time.monotonic()) * 1000)
-                        if remaining < 1000:
+                        if remaining < 10000:
                             raise TimeoutError("Dual Race generation deadline")
                         timeout = min(timeout, remaining)
                     events["generation_attempts"] += 1
@@ -888,10 +914,14 @@ def _generate_with_retry_and_fallback(
                         prompt_tokens = prompt_tokens or _estimate_tokens(system_instruction + "\n" + prompt)
                         completion_tokens = completion_tokens or _estimate_tokens(text)
                     completion_tokens += int(getattr(usage, "thoughts_token_count", 0) or 0)
+                    if health:
+                        health.record(target_model, True)
                     return text, target_model, prompt_tokens, completion_tokens, fallback_triggered
                 except Exception as exc:  # noqa: BLE001
                     _record_provider_error(events, exc)
                     last_exc = exc
+                    if health and (_is_retryable_genai_error(exc) or getattr(exc, "code", None) == 404):
+                        health.record(target_model, False)
                     if standard_backup and idx == 0 and getattr(exc, "code", None) == 404:
                         break
                     if (
@@ -1378,6 +1408,7 @@ def answer_query(
     embed_query: Callable = _embed_query,
     dual_race: bool = False,
     race_id: str | None = None,
+    flash_health: FlashHealth | None = None,
     recovery_start: float | None = None,
     completed_embed_tokens: int = 0,
 ) -> dict[str, Any]:
@@ -1522,7 +1553,7 @@ def answer_query(
                 user_prompt,
                 sys_prompt,
                 allow_fallback=not dual_race,
-                standard_backup=dual_race,
+                standard_backup=dual_race, health=flash_health,
                 sleep_fn=sleep_fn,
                 secondary_client=secondary_client, events=events,
             )
@@ -1572,7 +1603,7 @@ def answer_query(
             "query": clean_query,
             "answer": answer,
             "model_used": model_used,
-            "routed_model": baseline_model,
+            "routed_model": DUAL_BACKUP_MODEL if events["backup_first"] else baseline_model,
             "fallback_triggered": fallback_triggered,
             "routing_reason": "baseline_full_replay",
             "cache_hit": False,
@@ -1840,6 +1871,7 @@ async def run_dual_chat(
         client,
         sleep_fn,
         events=attempts[0], embed_query=paired_embed,
+        flash_health=_flash_health if local_fallback else None,
         dual_race=True, race_id=race_id,
     )
     optimized_task = asyncio.to_thread(

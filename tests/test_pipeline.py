@@ -177,3 +177,47 @@ def test_both_arms_embedding_outage(app):
         assert pair[mode]["model_used"] == "local_fallback"
         assert "broadband" in pair[mode]["answer"].lower()
     assert pair["savings_pct"] is None
+
+
+def test_interactive_flash_health_and_recovery(app):
+    real = app.models.generate_content
+    order = []
+    def serve(model, **kwargs):
+        order.append(model)
+        if len(order) == 1:
+            raise RuntimeError("503 UNAVAILABLE")
+        return real(model=model, **kwargs)
+
+    with patch.object(engine, "_flash_health", engine.FlashHealth()), \
+            patch.object(app.models, "generate_content", side_effect=serve):
+        first = recovered_dual(app, "Chennai hotel limit?")
+        second = recovered_dual(app, "iska cost kya hoga hotel ka")
+        assert first["baseline"]["fallback_triggered"]
+        assert second["baseline"]["provider_events"]["backup_first"] == 1
+        assert second["baseline"]["routed_model"] == config.DUAL_BACKUP_MODEL
+        assert second["savings_pct"] is not None
+        assert order == [config.DUAL_BASELINE_MODEL, config.DUAL_BACKUP_MODEL, config.DUAL_BACKUP_MODEL]
+
+
+def test_backup_has_time_even_after_slow_primary():
+    from types import SimpleNamespace
+    now = [1000.]
+    windows = []
+    def generate(client, model, prompt, system, timeout):
+        windows.append(timeout)
+        if len(windows) == 1:
+            now[0] += 34
+            raise TimeoutError
+        return SimpleNamespace(text="OK")
+
+    health = engine.FlashHealth()
+    with patch.object(engine.time, "monotonic", side_effect=lambda: now[0]), \
+            patch.object(engine, "_call_generate_with_timeout", side_effect=generate):
+        answer = engine._generate_with_retry_and_fallback(
+            None, config.DUAL_BASELINE_MODEL, "hotel", "policy",
+            standard_backup=True, allow_fallback=False, health=health)
+        assert windows == [35000, 35000]
+        assert answer[1] == config.DUAL_BACKUP_MODEL
+        assert health.backup_first()
+        now[0] += 121
+        assert not health.backup_first()

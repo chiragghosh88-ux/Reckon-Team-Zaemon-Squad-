@@ -1532,7 +1532,11 @@
           savingsBar.textContent = "Both handled locally · 0 LLM tokens · ₹0 inference · ₹0 difference";
         }
         if ([baselineCompare, primary].some(arm => arm.model_used === "local_fallback")) {
-          savingsBar.textContent = "Local policy fallback · Gemini did not complete this comparison · Savings excluded";
+          const failed = [baselineCompare, primary].filter(arm => arm.model_used === "local_fallback");
+          const reasons = [["429", "rate limit (429)"], ["503", "unavailable (503)"],
+                           ["504", "gateway timeout (504)"], ["timeout", "request timed out"]]
+            .filter(([key]) => failed.some(arm => arm.provider_events?.[key])).map(([, label]) => label);
+          savingsBar.textContent = "Local policy fallback · Gemini " + (reasons.join(", ") || "did not respond") + " · Savings excluded";
         } else if (baselineCompare.unavailable || primary.unavailable) {
           savingsBar.textContent = "Incomplete comparison · Only completed responses are recorded. Savings unavailable.";
         }
@@ -1621,13 +1625,18 @@
           ? "Running Unoptimized Baseline and RECKON Optimized concurrently…"
           : `Running ${currentMode === "baseline" ? "Unoptimized Baseline" : "RECKON Optimized"}…`;
       elLoad.innerHTML = `<span class="spinner-dot"></span><span>${label}</span>`;
+      if (currentMode === "dual") {
+        elLoad.waitTimer = setTimeout(() => {
+          elLoad.lastElementChild.textContent = "Still waiting for Gemini. Dual Race retries temporary failures automatically.";
+        }, 12000);
+      }
       stream.appendChild(elLoad);
       scrollChatToBottom();
     }
 
     function removeLoadingCard() {
       const elLoad = el("loading-indicator");
-      if (elLoad) elLoad.remove();
+      if (elLoad) { clearTimeout(elLoad.waitTimer); elLoad.remove(); }
     }
 
     function setControlsDisabled(disabled) {
