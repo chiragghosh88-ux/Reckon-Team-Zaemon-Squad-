@@ -128,6 +128,7 @@ class ChatRequest(BaseModel):
 
 class DualChatRequest(BaseModel):
     allow_partial: bool = False
+    local_fallback: bool = False
     session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
 
@@ -265,7 +266,7 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
         if not quick_reply(clean_query):
             _ensure_kb_ready()
         dual = await run_dual_chat(
-            allow_partial=req.allow_partial,
+            allow_partial=req.allow_partial, local_fallback=req.local_fallback,
             session_id=sid,
             db_path=DB_PATH,
             query=clean_query,

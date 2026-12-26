@@ -26,7 +26,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 try:
-    from backend.language import quick_reply, normalize, localized_reply, MISSING
+    from backend.language import quick_reply, normalize, localized_reply, language_hint, MISSING
     from backend.config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
         BASELINE_INPUT_PER_1M,
@@ -73,7 +73,7 @@ try:
     )
     from backend.retrieval import hybrid_search
 except ImportError:
-    from language import quick_reply, normalize, localized_reply, MISSING
+    from language import quick_reply, normalize, localized_reply, language_hint, MISSING
     from config import (
         BASELINE_CONTEXT_PER_1K_TOKENS,
         BASELINE_INPUT_PER_1M,
@@ -840,6 +840,8 @@ def _generate_with_retry_and_fallback(
     last_exc: Exception | None = None
     fallback_triggered = False
 
+    # Bound the combined wait across retries and model switches in Dual Race.
+    deadline = time.monotonic() + 24 if not allow_fallback else None
     for idx, target_model in enumerate(models_to_try):
         if idx > 0:
             fallback_triggered = True
@@ -861,15 +863,23 @@ def _generate_with_retry_and_fallback(
             switched_to_secondary = False
             for attempt in range(model_retries + 1):
                 try:
+                    timeout = min(10000, LLM_TIMEOUT_MS) if standard_backup and idx == 0 else LLM_TIMEOUT_MS
+                    if deadline is not None:
+                        remaining = int((deadline - time.monotonic()) * 1000)
+                        if remaining < 1000:
+                            raise TimeoutError("Dual Race generation deadline")
+                        timeout = min(timeout, remaining)
                     events["generation_attempts"] += 1
                     response = _call_generate_with_timeout(
                         active_client,
                         target_model,
                         prompt,
                         system_instruction,
-                        min(10000, LLM_TIMEOUT_MS) if standard_backup and idx == 0 else LLM_TIMEOUT_MS,
+                        timeout,
                     )
                     text = (getattr(response, "text", None) or "").strip()
+                    if not text and not getattr(response, "candidates", None) and not getattr(response, "prompt_feedback", None):
+                        raise RuntimeError("UNAVAILABLE: empty generation result")
                     usage = getattr(response, "usage_metadata", None)
                     prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
                     completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
@@ -893,6 +903,8 @@ def _generate_with_retry_and_fallback(
                         switched_to_secondary = True
                         break
                     if _is_retryable_genai_error(exc):
+                        if deadline is not None and time.monotonic() >= deadline - 1:
+                            raise
                         if attempt < model_retries:
                             events["retries"] += 1
                             jitter = random.uniform(0.0, LLM_JITTER_MAX_SEC)
@@ -1366,9 +1378,12 @@ def answer_query(
     embed_query: Callable = _embed_query,
     dual_race: bool = False,
     race_id: str | None = None,
+    recovery_start: float | None = None,
+    completed_embed_tokens: int = 0,
 ) -> dict[str, Any]:
     """Execute either optimized RAG (state + guarded cache + routing) or baseline RAG."""
-    t0 = time.perf_counter()
+    recovering = recovery_start is not None
+    t0 = recovery_start if recovering else time.perf_counter()
     events = events if events is not None else Counter()
     retrieval_ms = None
     if not session_id or not session_id.strip():
@@ -1396,7 +1411,7 @@ def answer_query(
                 decision = _validate_rates(conn, normalized, resolved)
             except ValueError:
                 quick = ("missing_policy", MISSING)
-            if mode == "baseline":
+            if mode == "baseline" and not recovering:
                 prior_history = [(r["role"], r["content"]) for r in conn.execute(
                     "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id",
                     (session_id,),
@@ -1465,7 +1480,7 @@ def answer_query(
             "costs": costs,
         }
 
-    if mode == "baseline":
+    if mode == "baseline" and not recovering:
         client, secondary_client, query_vec, embed_tokens = embed_query(
             normalized, client, secondary_client, events
         )
@@ -1496,6 +1511,8 @@ def answer_query(
         sys_prompt, user_prompt = _build_baseline_prompt(normalized, prior_history, chunks)
         if domestic and new_state["city_tier"] in ("Metro", "Tier-2"):
             sys_prompt += f"\nResolved domestic destination tier for this turn: {new_state['city_tier']}."
+        if bilingual:
+            sys_prompt += "\n" + language_hint(clean_query)
         context_tokens = _estimate_tokens(_history_text(prior_history) + clean_query)
 
         answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
@@ -1511,8 +1528,6 @@ def answer_query(
             )
         )
 
-        if bilingual:
-            answer = localized_reply(clean_query, answer)
         resolved_topic = chunks[0]["topic"] if chunks else prev_state.get("active_topic")
         new_state["active_topic"] = new_state["active_topic"] or resolved_topic
         new_state["pending_slot"] = None
@@ -1597,11 +1612,22 @@ def answer_query(
     local = calculation is not None or intent in TRAVEL_INTENTS | _DECISION_INTENTS | {
         "compare_tiers", "city_list", "commute_bill", "international_rules",
     }
+    if recovering and not local:
+        # Read only the resolved policy section. Never borrow the other arm's response.
+        with contextlib.closing(get_connection(db_path)) as conn:
+            try:
+                section = _section(conn, new_state["active_topic"])
+            except ValueError:
+                calculation = dict(answer=MISSING, sources=[], reason="missing_policy")
+            else:
+                calculation = dict(answer=_prune_chunk_for_optimized(section["content"]),
+                                   sources=[section], reason="local_policy")
+        local = True
     # Recalculate monetary decisions. Only reuse exact repeats of deterministic FAQs.
     lookup = intent in {"hotel_limit", "compare_tiers", "city_list", "international_rules"} or (
         intent == "meal_limit" and new_state["meal_days"] is None
     )
-    cacheable = not pending and (not local or lookup)
+    cacheable = not recovering and not pending and (not local or lookup)
     cached = None
     stale_ids: list[int] = []
     chunks: list[dict[str, Any]] = []
@@ -1683,6 +1709,8 @@ def answer_query(
                 routing_reason = "unverified_policy"
     else:
         sys_prompt, user_prompt = _build_optimized_prompt(normalized, new_state, chunks)
+        if bilingual:
+            sys_prompt += "\n" + language_hint(clean_query)
         answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
             _generate_with_retry_and_fallback(
                 client, routed_model, user_prompt, sys_prompt, allow_fallback=not dual_race,
@@ -1690,8 +1718,14 @@ def answer_query(
             )
         )
 
-    if bilingual:
+    if bilingual and local:
         answer = localized_reply(clean_query, answer)
+    if recovering:
+        model_used = "local_fallback"
+        routed_model = DUAL_BASELINE_MODEL if mode == "baseline" else DUAL_OPTIMIZED_MODEL
+        routing_reason = "provider_unavailable"
+        fallback_triggered = True
+        embed_tokens = completed_embed_tokens
     # A policy side question must not consume an outstanding trip clarification.
     if (intent == "international_rules" and prev_state.get("active_topic") == INTERNATIONAL
             and prev_state.get("intent") in TRAVEL_INTENTS
@@ -1702,11 +1736,11 @@ def answer_query(
         baseline_prompt_tokens = max(250 if pending else 350, _estimate_tokens(clean_query) * 10)
     context_tokens = _context_tokens(clean_query, prev_state)
     costs = _calculate_stage_costs(
-        mode="optimized", model_used=model_used, cache_hit=cached is not None,
+        mode=mode, model_used=model_used, cache_hit=cached is not None,
         context_tokens=context_tokens,
         baseline_context_tokens=math.ceil((history_chars + len(clean_query)) / 4),
         baseline_embed_tokens=_estimate_tokens(clean_query),
-        retrieved=retrieval_ms is not None or model_used == "policy_lookup",
+        retrieved=(recovering and bool(chunks)) or retrieval_ms is not None or model_used == "policy_lookup",
         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
         embed_tokens=embed_tokens, baseline_prompt_tokens=baseline_prompt_tokens,
         baseline_completion_tokens=completion_tokens or _estimate_tokens(answer),
@@ -1730,14 +1764,14 @@ def answer_query(
                  answer, json.dumps(hashes), json.dumps(chunks), model_used, signature),
             )
         _record_cost_ledger(
-            conn, race_id=race_id, session_id=session_id, mode="optimized", query=clean_query,
+            conn, race_id=race_id, session_id=session_id, mode=mode, query=clean_query,
             model_used=model_used, cache_hit=cached is not None, prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens, embed_tokens=embed_tokens,
             context_tokens=context_tokens, costs=costs, latency_ms=latency_ms,
         )
     return {
         "session_id": session_id,
-        "mode": "optimized",
+        "mode": mode,
         "query": clean_query,
         "answer": answer,
         "model_used": model_used,
@@ -1774,6 +1808,7 @@ async def run_dual_chat(
     client: genai.Client | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_partial: bool = False,
+    local_fallback: bool = False,
 ) -> dict[str, Any]:
     """Run baseline and optimized pipelines concurrently in isolated session namespaces."""
     ensure_engine_tables(db_path)
@@ -1794,6 +1829,8 @@ async def run_dual_chat(
 
     _, baseline_id, optimized_id = session_namespaces(session_id)
     race_id = uuid4().hex
+    started = time.perf_counter()
+    attempts = [Counter(), Counter()]
     baseline_task = asyncio.to_thread(
         answer_query,
         query,
@@ -1802,7 +1839,7 @@ async def run_dual_chat(
         db_path,
         client,
         sleep_fn,
-        embed_query=paired_embed,
+        events=attempts[0], embed_query=paired_embed,
         dual_race=True, race_id=race_id,
     )
     optimized_task = asyncio.to_thread(
@@ -1813,11 +1850,24 @@ async def run_dual_chat(
         db_path,
         client,
         sleep_fn,
-        embed_query=paired_embed,
+        events=attempts[1], embed_query=paired_embed,
         dual_race=True, race_id=race_id,
     )
     pair = await asyncio.gather(baseline_task, optimized_task, return_exceptions=True)
     failures = [item for item in pair if isinstance(item, BaseException)]
+    if failures and local_fallback and all(
+        isinstance(exc, Exception) and _is_retryable_genai_error(exc) for exc in failures
+    ):
+        # No race_id on recovery: local substitutes cannot count as Gemini comparisons.
+        for index, (sid, mode) in enumerate(((baseline_id, "baseline"), (optimized_id, "optimized"))):
+            if isinstance(pair[index], Exception):
+                pair[index] = await asyncio.to_thread(
+                    answer_query, query, sid, mode, db_path, events=attempts[index],
+                    dual_race=True, recovery_start=started,
+                    completed_embed_tokens=shared[3] if shared is not None else 0,
+                )
+        return dict(session_id=session_id, query=query.strip(), baseline=pair[0], optimized=pair[1],
+                    delta_inr=None, delta_latency_ms=None, savings_pct=None)
     if failures:
         error = failures[0]
         if (not allow_partial or len(failures) != 1 or not isinstance(error, Exception)

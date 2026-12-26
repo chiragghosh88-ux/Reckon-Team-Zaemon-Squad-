@@ -132,3 +132,48 @@ def test_comparison_uses_only_executed_services_and_matched_turns(app):
     mixed = app.ledger(app.a)["dual_summary"]
     assert not mixed["comparable"]
     assert mixed["overall_savings_pct"] is None
+
+
+def recovered_dual(app, question):
+    response = app.http.post("/api/chat/dual", headers=app.a, json={
+        "session_id": "alice", "query": question, "allow_partial": True, "local_fallback": True,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_language_switch_with_flash_outage(app):
+    dual(app, "What is my hotel limit?")
+    dual(app, "Chennai")
+    with patch.object(app.models, "generate_content", side_effect=TimeoutError), \
+            patch.object(engine, "REASONING_MAX_RETRIES", 0):
+        for query, phrase in [("iska cost kya hoga hotel ka", "per night hai"),
+                              ("इसका होटल का खर्च कितना होगा?", "प्रति रात")]:
+            pair = recovered_dual(app, query)
+            for mode in ("baseline", "optimized"):
+                arm = pair[mode]
+                assert "Chennai" in arm["answer"] and "6,500" in arm["answer"]
+                assert phrase in arm["answer"]
+                assert arm["tokens"]["prompt"] == arm["cost_breakdown_inr"]["stage_07_llm"] == 0
+            assert pair["baseline"]["model_used"] == "local_fallback"
+            assert pair["savings_pct"] is pair["delta_inr"] is None
+    assert any(r["model_used"] == "local_fallback" for r in app.ledger(app.a)["recent_turns"])
+
+
+def test_hindi_hotel_subtotal_keeps_meals(app):
+    app.query(app.a, "Chennai trip 3 hotel nights and 4 meal days")
+    arm = app.query(app.a, "iska cost kya hoga hotel ka")
+    assert "19,500" in arm["answer"] and "Kul" in arm["answer"]
+    assert arm["state"]["meal_days"] == 4
+    arm = app.query(app.a, "२ रात का कितना होगा?")
+    assert arm["state"]["nights"] == 2 and "13,000" in arm["answer"]
+
+
+def test_both_arms_embedding_outage(app):
+    with patch.object(app.models, "embed_content", side_effect=RuntimeError("503 UNAVAILABLE")), \
+            patch.object(app.models, "generate_content", side_effect=AssertionError):
+        pair = recovered_dual(app, "What is the monthly broadband cap?")
+    for mode in ("baseline", "optimized"):
+        assert pair[mode]["model_used"] == "local_fallback"
+        assert "broadband" in pair[mode]["answer"].lower()
+    assert pair["savings_pct"] is None

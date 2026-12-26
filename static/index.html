@@ -1257,7 +1257,7 @@
       const baseTotal = safeNum(cumulative ? baseLedger?.total_cost_inr : activeTurnData?.baseTotal);
       const optTotal = safeNum(cumulative ? optLedger?.total_cost_inr : activeTurnData?.optTotal);
       const unequal = cumulative && (hasBase || hasOpt) && (cumulativeData?.comparable === false || baseLedger?.turn_count !== optLedger?.turn_count);
-      const compare = hasBase && hasOpt && !unequal;
+      const compare = hasBase && hasOpt && !unequal && (cumulative || activeTurnData?.comparable !== false);
       const difference = (b, o) => compare ? Number((b - o).toFixed(8)) : null;
       const saving = difference(baseTotal, optTotal);
       const pct = formatPercent(saving, baseTotal);
@@ -1430,7 +1430,7 @@
     function modelBadge(result, inCard = false) {
       const model = result.model_used || result.routed_model || "—";
       const labels = {
-        greeting: "Local greeting", out_of_scope: "Local scope check", missing_policy: "Missing policy",
+        local_fallback: "Local policy fallback", greeting: "Local greeting", out_of_scope: "Local scope check", missing_policy: "Missing policy",
         python_calculator: "Python calculator", policy_lookup: "Python lookup",
         clarification_prompt: "Python clarification", security_guardrail: "Python guardrail",
         exact_cache: "Python exact cache", semantic_cache: "Python semantic cache"
@@ -1531,7 +1531,9 @@
         if (dualSavings.delta_inr === 0 && primary.tokens?.prompt === 0 && baselineCompare.tokens?.prompt === 0) {
           savingsBar.textContent = "Both handled locally · 0 LLM tokens · ₹0 inference · ₹0 difference";
         }
-        if (baselineCompare.unavailable || primary.unavailable) {
+        if ([baselineCompare, primary].some(arm => arm.model_used === "local_fallback")) {
+          savingsBar.textContent = "Local policy fallback · Gemini did not complete this comparison · Savings excluded";
+        } else if (baselineCompare.unavailable || primary.unavailable) {
           savingsBar.textContent = "Incomplete comparison · Only completed responses are recorded. Savings unavailable.";
         }
         card.appendChild(savingsBar);
@@ -1647,7 +1649,7 @@
 
       try {
         if (currentMode === "dual") {
-          const data = await fetchJson("/api/chat/dual", { query: clean, allow_partial: true });
+          const data = await fetchJson("/api/chat/dual", { query: clean, allow_partial: true, local_fallback: true });
           removeLoadingCard();
           appendAssistantCard(data.optimized, data.baseline, {
             delta_inr: data.delta_inr,
@@ -1655,6 +1657,7 @@
           });
           if (data.optimized?.state) updateStatePills(data.optimized.state);
           activeTurnData = {
+            comparable: data.savings_pct != null,
             baseContext: data.baseline?.tokens?.context,
             optContext: data.optimized?.tokens?.context,
             baselineStages: data.baseline?.cost_breakdown_inr || null,

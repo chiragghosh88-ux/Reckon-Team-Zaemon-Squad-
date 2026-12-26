@@ -91,3 +91,9 @@ test("monthly projection uses the ledger rate and subtracts active employee fees
   });
   assert.equal(low.text("roi"), "-47.37%");
 });
+
+test("local recovery displays costs without a Gemini savings figure", () => {
+  const result = render({baselineStages: {}, optimizedStages: {}, baseTotal: 1, optTotal: .1, comparable: false});
+  assert.equal(result.text("kpi-reduction"), "—");
+  assert.equal(result.text("kpi-net-saved"), "—");
+});

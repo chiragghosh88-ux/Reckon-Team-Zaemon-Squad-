@@ -27,6 +27,10 @@ def quick_reply(query):
     text = re.sub(r"[.!?,।🙏👋😊]+", " ", query.casefold()).strip()
     text = " ".join(text.split())
     if text and all(_SOCIAL.fullmatch(part) for part in re.split(r"\s+(?:and )?(?=bye\b|thanks\b|hello\b)", text)):
+        if text in ("नमस्ते", "नमस्कार"):
+            return "greeting", "नमस्ते! खर्च के क्लेम के बारे में क्या जानना चाहेंगे?"
+        if text == "धन्यवाद":
+            return "greeting", "आपका स्वागत है!"
         if re.search(r"bye|see you|good night", text):
             return "greeting", "Goodbye! Happy to help with your next claim."
         if re.search(r"thank|shukriya|dhany|धन्यवाद|ধন্যবাদ", text):
@@ -43,12 +47,17 @@ _TERMS = {
     "broadband": "ब्रॉडबैंड ব্রডব্যান্ড பிராட்பேண்ட்",
     "Bengaluru": "बेंगलुरु बैंगलोर বেঙ্গালুরু பெங்களூரு",
     "foreign": "विदेश विदेशों বিদেশ வெளிநாடு",
+    "this": "iska iski iske uska uski इसका इसकी इसके उसका उसकी",
+    "cost": "kharcha kharch किराया खर्च खर्चा कीमत कॉस्ट",
+    "total": "kul कुल टोटल",
+    "approve": "मंजूर अप्रूव",
+    "Jaipur": "जयपुर জয়পুর ஜெய்ப்பூர்",
     "hotel": "होटल हॉटेल হোটেল ஹோட்டல்",
     "limit": "सीमा लिमिट मर्यादा সীমা வரம்பு",
-    "meals": "khana khaana खाने भोजन खाना খাবার உணவு",
+    "meals": "khana khaana khane khaane खाने भोजन खाना मील्स খাবার உணவு",
     "days": "din dino dinon दिन दिवस দিন நாட்கள்",
     "nights": "raat raatein raaton रात रातें रात्री রাত இரவுகள்",
-    "without meals": "bina khane ke|khana nahi|meals nahi|बिना भोजन|खाना नहीं",
+    "without meals": "bina khane ke|khana nahi|meals nahi|khana mat jodo|खाना मत जोड़ो|खाने के बिना|बिना भोजन|खाना नहीं",
     "trip": "यात्रा प्रवास ভ্রমণ பயணம்",
     "approval": "मंजूरी स्वीकृति অনুমোদন ஒப்புதல்",
     "London": "लंदन লন্ডন லண்டன்",
@@ -56,14 +65,14 @@ _TERMS = {
     "Delhi": "दिल्ली দিল্লি டெல்லி",
     "Chennai": "चेन्नई চেন্নাই சென்னை",
     "Kolkata": "कोलकाता কলকাতা கொல்கத்தா",
-    "Jaipur": "जयपुर জয়পুর ஜெய்ப்பூர்",
     "tier": "टियर টিয়ার",
     "how much": "kitna kitni kitne कितना कितनी কত எவ்வளவு",
     "actually": "badlo बदलो",
+    "one": "ek एक",
     "two": "दो দুই இரண்டு",
-    "three": "तीन তিন மூன்று",
-    "four": "चार চার நான்கு",
-    "five": "पांच पाँच পাঁচ ஐந்து",
+    "three": "teen तीन তিন மூன்று",
+    "four": "chaar चार চার நான்கு",
+    "five": "paanch पांच पाँच পাঁচ ஐந்து",
 }
 _WORDS = {v: k for k, terms in _TERMS.items() for v in (terms.split('|') if '|' in terms else terms.split())}
 _PATTERN = re.compile(r"(?<!\w)(?:" + "|".join(sorted(_WORDS, key=len, reverse=True)) + r")(?!\w)", re.I)
@@ -71,21 +80,61 @@ _PATTERN = re.compile(r"(?<!\w)(?:" + "|".join(sorted(_WORDS, key=len, reverse=T
 
 def normalize(query):
     text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in query)
-    if not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao)\b", text, re.I):
+    if not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
         return text, False
+    text = re.sub(r"\bdo\s+(?=raat|din)", "two ", text, flags=re.I)
+    text = re.sub(r"(?:kaun|कौन)\s+(?:approve|अप्रूव|मंजूर)\s*(?:karega|करेगा)?", "who approves this", text, flags=re.I)
     text = _PATTERN.sub(lambda m: _WORDS[m[0].lower()], text)
     text = re.sub(r"\b(?:ka|ke|ki|me|mein|hai|hain|batao)\b", " ", text, flags=re.I)
+    text = re.sub(r"(?<!\w)(?:का|की|के|में|है|क्या|होगा|होगी|लिए|बताओ|कर दो|करो|के लिए)(?!\w)", " ", text)
+    text = re.sub(r"\b(?:kya|hoga|hogi|btao|bataiye|liye|milega|kar do|karo)\b", " ", text, flags=re.I)
     return " ".join(text.split()), True
 
 
+def language_hint(query):
+    if re.search(r"[ऀ-ॿ]", query):
+        return "Reply in Hindi using Devanagari, preserving the exact INR amounts."
+    if re.search(r"[ঀ-৿]", query):
+        return "Reply in Bengali."
+    if re.search(r"[஀-௿]", query):
+        return "Reply in Tamil."
+    return "Reply in natural Roman-script Hindi (Hinglish), keeping names and INR amounts."
+
+
 def localized_reply(query, answer):
-    """Use a local-language introduction while keeping policy amounts and labels verbatim."""
-    for script, prefix in [(r"[ऀ-ॿ]", "नीति के अनुसार"), (r"[ঀ-৿]", "নীতি অনুযায়ী"),
-                           (r"[஀-௿]", "கொள்கையின்படி")]:
+    """Localize deterministic replies without changing any policy numbers."""
+    hindi = bool(re.search(r"[ऀ-ॿ]", query))
+    for script, prefix in [(r"[ঀ-৿]", "নীতি অনুযায়ী"), (r"[஀-௿]", "கொள்கையின்படி")]:
         if re.search(script, query):
             return f"{prefix} · {answer}"
-    if "hotel limit is" in answer:
-        return answer.replace("Your ", "").replace("hotel limit is", "hotel ki limit").replace("per night.", "per night hai.")
-    if "Meal limit for" in answer:
-        return answer.replace("Meal limit for", "Meal allowance").replace("days is", "din ke liye")
-    return f"Policy ke hisaab se · {answer}"
+    questions = {
+        "Which city": ("आप किस शहर जा रहे हैं? शहर या Tier 1 / Tier 2 बताइए।",
+                       "Aap kis shehar ja rahe hain? City ya Tier 1 / Tier 2 bataiye."),
+        "Which overseas": ("आप किस विदेशी शहर जा रहे हैं?", "Aap kis foreign city mein ja rahe hain?"),
+        "How many nights": ("आप होटल में कितनी रातें रुकेंगे?", "Aap hotel mein kitni raat rukenge?"),
+        "How many days": ("खाने का भत्ता कितने दिनों के लिए जोड़ूँ?", "Khane ka allowance kitne din ka jodun?"),
+        "What is the claim": ("क्लेम कितने रुपये का है?", "Claim kitne rupaye ka hai?"),
+    }
+    for lead, options in questions.items():
+        if answer.startswith(lead):
+            return options[0 if hindi else 1]
+    match = re.fullmatch(r"\*\*Your (.+) hotel limit is (₹[\d,]+) per night\.\*\*", answer)
+    if match:
+        city, cap = match.groups()
+        if hindi:
+            return f"**{city} में होटल की अधिकतम सीमा {cap} प्रति रात है।**"
+        return f"**{city} mein hotel ki limit {cap} per night hai.**"
+    if "Total reimbursement cap:" in answer or "Meal limit for" in answer or "approval" in answer or "Eligible meals" in answer:
+        for original, hi, roman in (
+            ("Total reimbursement cap:", "कुल प्रतिपूर्ति सीमा", "Kul reimbursement limit"),
+            ("Meal limit for", "खाने का भत्ता", "Meal allowance"),
+            ("days is", "दिन के लिए", "din ke liye"), ("day is", "दिन के लिए", "din ke liye"),
+            ("Eligible meals are capped at", "खाने की अधिकतम सीमा", "Khane ki limit"),
+            ("Eligible meals", "खाने का भत्ता", "Khane ka allowance"),
+            ("Alcohol is excluded.", "शराब शामिल नहीं है।", "Alcohol cover nahi hota."),
+            ("Manager approval", "मैनेजर की मंज़ूरी चाहिए", "Manager ki approval chahiye"),
+            ("Finance approval", "फ़ाइनेंस की मंज़ूरी चाहिए", "Finance ki approval chahiye"),
+        ):
+            answer = answer.replace(original, hi if hindi else roman)
+        return answer
+    return ("नीति के अनुसार · " if hindi else "Policy ke hisaab se · ") + answer

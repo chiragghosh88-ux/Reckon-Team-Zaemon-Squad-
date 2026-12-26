@@ -221,7 +221,9 @@ def _trip_turn(
     hotel_only = inputs.hotel and not inputs.meals and nights is None
     has_hotel = inputs.hotel or state["nights"] is not None
     has_meals = inputs.meals or state["meal_days"] is not None
-    if hotel_only and re.search(r"\b(?:per night|nightly|hotel limit|hotel cap)\b", text):
+    if hotel_only and state["nights"] and re.search(r"\b(?:cost|how much|total)\b", text) and "per night" not in text:
+        intent = "hotel_total"
+    elif hotel_only and re.search(r"\b(?:per night|nightly|hotel limit|hotel cap)\b", text):
         intent = "hotel_limit"
         state.update(nights=None, meal_days=None)
     elif old == "calculate_trip_limit" or inputs.trip or (has_meals and has_hotel):
