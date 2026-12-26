@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ast
+if __package__:
+    from . import policy_store, itinerary, finops, conversation
+else:
+    import policy_store, itinerary, finops, conversation
 import asyncio
 import concurrent.futures
 from collections import Counter
@@ -416,7 +420,7 @@ def _rule_value(section: dict[str, Any], pattern: str) -> int:
     """Read a unique whole-rupee limit from the indexed policy, with no guessed defaults."""
     matches = re.findall(pattern, section["content"], re.I)
     if len(matches) != 1:
-        raise ValueError("Cannot verify the current policy rule")
+        raise ValueError(f"{section['topic']} / {pattern.split('₹')[0].split('[')[0].strip() or 'approval band'}")
     return int(matches[0].replace(",", ""))
 
 
@@ -458,9 +462,65 @@ def _foreign_band(travel, city):
     return "International"
 
 
+def _leg_answer(conn, legs, state, query):
+    total, lines, sections = 0, [], {}
+    international = False
+    for index, leg in enumerate(legs, 1):
+        city, tier = conversation._location(leg["city"].casefold())
+        if not city or city.casefold() != conversation.CITY_ALIASES.get(leg["city"].casefold(), leg["city"].casefold()):
+            raise ValueError("city/tier or country " + leg["city"])
+        provided = leg.get("tier_or_country")
+        aliases = {"tier-1": "Metro", "tier 1": "Metro", "tier 2": "Tier-2", "tier-2": "Tier-2", "metro": "Metro"}
+        if provided and aliases.get(provided.lower(), provided) != tier:
+            if not (tier == "International" and itinerary.country_matches(city, provided)):
+                raise ValueError(f"{city} / {provided}")
+        leg.update(city=city, tier_or_country=provided or tier)
+        overseas = tier == "International"
+        international |= overseas
+        topic = INTERNATIONAL if overseas else TRAVEL
+        section = sections[topic] = _section(conn, topic)
+        nights, days = leg["hotel_nights"], leg["meal_days"]
+        if overseas and "outside India" not in section["content"]:
+            raise ValueError("international schedule for " + city)
+        rate = (rf"{_foreign_band(section, city)} hotel cap ₹([\d,]+)/night" if overseas else _HOTEL_RULES[tier])
+        hotel = nights * _rule_value(section, rate) if nights else 0
+        meals = days * _rule_value(section, r"daily meals ₹([\d,]+)/day") if days else 0
+        transport = leg["transport"]
+        if transport:
+            cap = _rule_value(section, r"transport cap ₹([\d,]+)/leg")
+            transport = min(transport, cap)
+        subtotal = hotel + meals + transport
+        total += subtotal
+        lines.append(f"- Leg {index} · {city}: {nights} hotel nights ₹{hotel:,}, {days} meal days ₹{meals:,}, "
+                     f"transport ₹{transport:,} = ₹{subtotal:,}")
+    if CROSS_DEPT.search(query) or state.get("cross_department"):
+        state["cross_department"] = True
+        query += " cross-department"
+    approval, note, sources = _decision_parts(conn, total, query, "foreign_approval" if international else None)
+    sections.update({row["topic"]:row for row in sources})
+    state.update(active_topic=INTERNATIONAL if international else TRAVEL, intent="multi_leg",
+                 legs=legs, nights=sum(x["hotel_nights"] for x in legs),
+                 meal_days=sum(x["meal_days"] for x in legs), pending_slot=None,
+                 city=None, city_tier=None, amount=total)
+    if len(state.get("dates", [])) == 2:
+        start, end = map(itinerary.date.fromisoformat, state["dates"])
+        if state["nights"] > (end-start).days or state["meal_days"] > (end-start).days + 1:
+            raise itinerary.Clarify("Leg quantities exceed the trip dates. Please confirm the itinerary.")
+    return f"**Total reimbursement cap: ₹{total:,}. {approval}.**{note}\n" + "\n".join(lines), list(sections.values())
+
+
 def _validate_rates(conn, query, state):
     """Fail before either model can infer a missing rate from history or other categories."""
     intent, tier = state["intent"], state["city_tier"]
+    category = re.search(r"\b([a-z-]+)\s+(?:reimbursement|allowance|cap|limit)\b", query.lower())
+    if category and (not state["active_topic"] or state["pending_slot"]) and category[1] not in {
+        "my", "our", "the", "a", "your", "claim", "expense", "reimbursement", "monthly", "annual",
+        "daily", "travel", "policy", "maximum", "total", "overall", "eligible", "is", "for", "any",
+        "stay", "lodging", "accommodation", "room", "food", "hotel", "meal", "meals", "per-diem",
+    }:
+        term = category[1]
+        if not conn.execute("SELECT 1 FROM chunks WHERE instr(lower(content || ' ' || topic),?)", (term,)).fetchone():
+            raise ValueError("category " + term)
     if intent in RATE_RULES:
         _category_rate(conn, intent)
     if not re.search(r"\b(?:receipt|document|process|approval)\b", query, re.I):
@@ -640,6 +700,7 @@ def invalidate_stale_cache(db_path: Path = DB_PATH) -> int:
                 for sec_id, expected_hash in expected_hashes.items()
             ):
                 stale_ids.append(int(row["id"]))
+        policy_store.count(conn, "policy_version_change", len(stale_ids))
         for sid in stale_ids:
             conn.execute("DELETE FROM semantic_cache WHERE id = ?", (sid,))
         conn.commit()
@@ -649,6 +710,7 @@ def invalidate_stale_cache(db_path: Path = DB_PATH) -> int:
 def init_engine_tables(conn: sqlite3.Connection) -> None:
     """Create session_state, semantic_cache, chat_history, and cost_ledger tables."""
     init_db(conn)
+    policy_store.init(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS session_state (
@@ -955,8 +1017,8 @@ def _generate_with_retry_and_fallback(
 def _migrate_state(conn: sqlite3.Connection) -> None:
     """Add nullable columns without losing existing sessions or trusting old cache entries."""
     tables = {
-        "session_state": STATE_COLUMNS,
-        "semantic_cache": {"signature": "TEXT", "session_id": "TEXT"},
+        "session_state": {**STATE_COLUMNS, "trip_json": "TEXT"},
+        "semantic_cache": {"last_used": "REAL", "signature": "TEXT", "session_id": "TEXT"},
         "cost_ledger": {"context_tokens": "INTEGER", "race_id": "TEXT"},  # NULL means a pre-metering turn.
     }
 
@@ -1002,7 +1064,7 @@ def ensure_engine_tables(db_path: Path) -> None:
 def _read_session_state(conn: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM session_state WHERE session_id = ?", (session_id,)).fetchone()
     values = dict(row) if row else {}
-    return {key: values.get(key) for key in STATE_COLUMNS}
+    return {key: values.get(key) for key in STATE_COLUMNS} | json.loads(values.get("trip_json") or "{}")
 
 
 def get_session_state(session_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -1022,14 +1084,15 @@ def _record_exchange(conn: sqlite3.Connection, session_id: str, question: str, a
 
 
 def _save_session_state(conn: sqlite3.Connection, session_id: str, state: dict[str, Any]) -> None:
-    columns = ", ".join(STATE_COLUMNS)
-    parameters = ", ".join(f":{key}" for key in STATE_COLUMNS)
-    assignments = ", ".join(f"{key}=excluded.{key}" for key in STATE_COLUMNS)
+    extra = {k: state[k] for k in ("legs", "dates", "cross_department") if state.get(k)}
+    columns = ", ".join(STATE_COLUMNS) + ", trip_json"
+    parameters = ", ".join(f":{key}" for key in STATE_COLUMNS) + ", :trip_json"
+    assignments = ", ".join(f"{key}=excluded.{key}" for key in STATE_COLUMNS) + ", trip_json=excluded.trip_json"
     conn.execute(
         f"""INSERT INTO session_state (session_id, {columns})
             VALUES (:session_id, {parameters})
             ON CONFLICT(session_id) DO UPDATE SET {assignments}, updated_at=CURRENT_TIMESTAMP""",
-        {"session_id": session_id, **{key: state.get(key) for key in STATE_COLUMNS}},
+        {"session_id": session_id, "trip_json": json.dumps(extra), **{key: state.get(key) for key in STATE_COLUMNS}},
     )
 
 
@@ -1042,7 +1105,7 @@ def _extract_cache_signature(query: str, state: dict[str, Any]) -> str:
     """Persist the resolved context at insertion time. A bare follow-up cannot reconstruct it."""
     normalized = re.sub(r"(?<=\d),(?=\d)", "", query.lower())
     words = set(re.findall(r"[a-z']+", normalized))
-    fields = {key: state.get(key) for key in STATE_COLUMNS}
+    fields = dict(state)
     if fields["amount"] is not None:
         # SQLite returns REAL, while a newly calculated whole-rupee sum is an int.
         fields["amount"] = str(fields["amount"]).removesuffix(".0")
@@ -1114,9 +1177,9 @@ def _cache_candidates(
         SELECT id, active_topic, query_text, query_embedding, answer,
                policy_hashes_json, sources_json, model_used
         FROM semantic_cache
-        WHERE session_id = ? AND active_topic = ? AND signature = ?
+        WHERE session_id = ? AND active_topic = ? AND signature = ? AND created_at > datetime('now', ?)
         """,
-        (session_id, gate_topic, signature),
+        (session_id, gate_topic, signature, f"-{policy_store.TTL_SECONDS} seconds"),
     ).fetchall()
 
 
@@ -1155,7 +1218,7 @@ def _match_cache(
         if sim > best_sim:
             best_sim = sim
             best_match = {
-                "answer": row["answer"],
+                "id": row["id"], "answer": row["answer"],
                 "sources": json.loads(row["sources_json"]),
                 "model_used": row["model_used"],
                 "similarity_score": round(sim, 6),
@@ -1243,8 +1306,8 @@ def _calculate_stage_costs(
 
     baseline = price(True)
     stages = baseline if mode == "baseline" else price(False)
-    total = round(math.fsum(stages.values()), 8)
-    equivalent = round(math.fsum(baseline.values()), 8)
+    total = float(sum(finops.money(value, key) for key, value in stages.items()))
+    equivalent = float(sum(finops.money(value, key) for key, value in baseline.items()))
     return {
         **stages,
         "total_cost_inr": total,
@@ -1331,6 +1394,8 @@ def _record_cost_ledger(
     latency_ms: float,
     race_id: str | None = None,
 ) -> None:
+    finops.reconcile(costs, dict(prompt=prompt_tokens, completion=completion_tokens,
+                                 embed=embed_tokens, context=context_tokens), latency_ms)
     conn.execute(
         """
         INSERT INTO cost_ledger (
@@ -1412,6 +1477,8 @@ def answer_query(
     dual_race: bool = False,
     race_id: str | None = None,
     flash_health: FlashHealth | None = None,
+    legs: list[dict] | None = None,
+    document_available: bool = True,
     recovery_start: float | None = None,
     completed_embed_tokens: int = 0,
 ) -> dict[str, Any]:
@@ -1433,6 +1500,11 @@ def answer_query(
     # Security guardrail runs before any embedding or LLM call
     blocked, guard_reason, guard_answer = check_security_guardrail(clean_query)
     quick = quick_reply(clean_query)
+    missing = None
+    if not blocked and quick and quick[1].startswith(MISSING):
+        missing = re.sub(r"[₹$\d,]+", "", clean_query[:90])
+        quick = ("missing_policy", f"Missing policy for {missing}. {MISSING}")
+        resolved = dict.fromkeys(STATE_COLUMNS)
     normalized, bilingual = normalize(clean_query)
     if not blocked and not quick:
         with contextlib.closing(get_connection(db_path)) as conn:
@@ -1440,11 +1512,40 @@ def answer_query(
             current_hashes = _load_current_policy_hashes(conn)
             version = _policy_version(current_hashes)
             prev_state = _read_session_state(conn, session_id)
-            resolved = resolve_turn(prev_state, normalized, version)
+            resolved = dict.fromkeys(STATE_COLUMNS)
+            resolved["policy_version"] = version
             try:
-                decision = _validate_rates(conn, normalized, resolved)
-            except ValueError:
-                quick = ("missing_policy", MISSING)
+                normalized, resolved = itinerary.prepare(normalized, prev_state, version)
+                if not document_available or not current_hashes:
+                    raise ValueError("active policy document")
+                itinerary.check_window(conn, resolved)
+                requested = legs or itinerary.parse_legs(normalized, prev_state)
+                if requested:
+                    if prev_state.get("legs") and not legs and not re.search(r"new trip|start over", normalized, re.I):
+                        for key in ("cross_department", "dates"):
+                            if prev_state.get(key):
+                                resolved.setdefault(key, prev_state[key])
+                        itinerary.check_window(conn, resolved)
+                    decision = _leg_answer(conn, requested, resolved, normalized)
+                    normalized += " Itinerary: " + json.dumps(requested)
+                else:
+                    resolved.pop("legs", None)
+                    resolved.pop("cross_department", None)
+                    itinerary.missing_place(normalized, prev_state, resolved)
+                    if resolved["active_topic"]:
+                        _section(conn, resolved["active_topic"])
+                    decision = _validate_rates(conn, normalized, resolved)
+                    if resolved["intent"] in ("calculate_trip_limit", "hotel_total") and not resolved["pending_slot"]:
+                        _decision_parts(conn, 0, normalized, "foreign_approval" if resolved["active_topic"] == INTERNATIONAL else None)
+                    if resolved.get("dates") and not normalized.strip(" ?."):
+                        quick = ("date_lookup", ", ".join(resolved["dates"]))
+            except itinerary.Clarify as exc:
+                quick = ("clarification_prompt", str(exc))
+            except ValueError as exc:
+                missing = str(exc)
+                if missing.startswith(("city/tier", "destination", "unsupported city tier")):
+                    resolved.update(city=None, city_tier=None, pending_slot="city_tier")
+                quick = ("missing_policy", f"Missing policy: {missing}. {MISSING}")
             if mode == "baseline" and not recovering:
                 prior_history = [(r["role"], r["content"]) for r in conn.execute(
                     "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id",
@@ -1470,7 +1571,7 @@ def answer_query(
         with _DB_WRITE_LOCK, contextlib.closing(get_connection(db_path)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             prev_state = _read_session_state(conn, session_id)
-            if model == "missing_policy":
+            if model in ("missing_policy", "date_lookup"):
                 prev_state = dict(resolved, amount=None)
                 _save_session_state(conn, session_id, prev_state)
             if not blocked:
@@ -1495,6 +1596,8 @@ def answer_query(
             "mode": mode,
             "query": clean_query,
             "answer": guard_answer,
+            "status": "policy_missing" if missing else "ok",
+            "missing_parameter": missing,
             "model_used": model,
             "routed_model": model,
             "fallback_triggered": False,
@@ -1529,7 +1632,7 @@ def answer_query(
         chunks = retrieval["results"]
         new_state = resolved
         international = new_state["active_topic"] == INTERNATIONAL
-        if international:
+        if international and not new_state.get("legs"):
             # A short destination switch can rank the old domestic clause first.
             # Pin the active overseas policy and exclude conflicting domestic caps.
             with contextlib.closing(get_connection(db_path)) as conn:
@@ -1550,7 +1653,7 @@ def answer_query(
             ids = {row["section_id"] for row in required}
             chunks = (required + [row for row in chunks if row["section_id"] not in ids])[:BASELINE_TOP_K]
         sys_prompt, user_prompt = _build_baseline_prompt(normalized, prior_history, chunks)
-        if international:
+        if international and not new_state.get("legs"):
             sys_prompt += "\nUse only international travel rates. Earlier domestic cities and rates do not apply."
             if new_state["pending_slot"] == "city":
                 sys_prompt += " The overseas destination is missing. Ask which overseas city, without quoting rates."
@@ -1641,11 +1744,13 @@ def answer_query(
     # Explicit, standalone math takes precedence over an old trip or a pending question.
     # Always check the guardrail above before executing either calculator.
     try:
-        calculation = _try_python_calculator(normalized, db_path)
+        calculation = None if resolved.get("legs") else _try_python_calculator(normalized, db_path)
     except ValueError:
         calculation = dict(topic=APPROVALS, reason="missing_policy", answer=MISSING, amount=None, sources=[])
     if calculation:
         new_state = dict.fromkeys(STATE_COLUMNS)
+        if resolved.get("dates"):
+            new_state["dates"] = resolved["dates"]
         new_state.update(
             active_topic=calculation["topic"], intent=calculation["reason"],
             amount=calculation["amount"], policy_version=version,
@@ -1656,7 +1761,7 @@ def answer_query(
     intent = new_state["intent"]
     pending = new_state["pending_slot"]
     local = calculation is not None or intent in TRAVEL_INTENTS | _DECISION_INTENTS | {
-        "compare_tiers", "city_list", "commute_bill", "international_rules",
+        "compare_tiers", "city_list", "commute_bill", "international_rules", "multi_leg",
     }
     if recovering and not local:
         # Read only the resolved policy section. Never borrow the other arm's response.
@@ -1799,7 +1904,12 @@ def answer_query(
         conn.execute("BEGIN IMMEDIATE")
         if _load_current_policy_hashes(conn) != current_hashes:
             raise RuntimeError("Policy changed during this turn. Please retry.")
-        conn.executemany("DELETE FROM semantic_cache WHERE id = ?", [(i,) for i in stale_ids])
+        removed = conn.executemany("DELETE FROM semantic_cache WHERE id = ?", [(i,) for i in stale_ids])
+        policy_store.count(conn, "policy_version_change", removed.rowcount)
+        if cacheable:
+            policy_store.count(conn, "hits" if cached else "misses")
+            if cached:
+                conn.execute("UPDATE semantic_cache SET last_used=? WHERE id=?", (time.time(), cached["id"]))
         _record_exchange(conn, session_id, clean_query, answer)
         _save_session_state(conn, session_id, new_state)
         if cacheable and cached is None and chunks:
@@ -1812,6 +1922,9 @@ def answer_query(
                 (session_id, gate_topic, clean_query, query_vec.tobytes() if query_vec is not None else b"",
                  answer, json.dumps(hashes), json.dumps(chunks), model_used, signature),
             )
+            conn.execute("UPDATE semantic_cache SET last_used=? WHERE id=last_insert_rowid()", (time.time(),))
+        if cacheable:
+            policy_store.trim(conn)
         _record_cost_ledger(
             conn, race_id=race_id, session_id=session_id, mode=mode, query=clean_query,
             model_used=model_used, cache_hit=cached is not None, prompt_tokens=prompt_tokens,
@@ -1859,6 +1972,8 @@ async def run_dual_chat(
     allow_partial: bool = False,
     local_fallback: bool = False,
     on_first: Callable | None = None,
+    legs: list[dict] | None = None,
+    document_available: bool = True,
 ) -> dict[str, Any]:
     """Run baseline and optimized pipelines concurrently in isolated session namespaces."""
     ensure_engine_tables(db_path)
@@ -1891,7 +2006,7 @@ async def run_dual_chat(
         sleep_fn,
         events=attempts[0], embed_query=paired_embed,
         flash_health=_flash_health if local_fallback else None,
-        dual_race=True, race_id=race_id,
+        dual_race=True, race_id=race_id, document_available=document_available, legs=[dict(x) for x in legs] if legs else None,
     )
     optimized_task = asyncio.to_thread(
         answer_query,
@@ -1902,10 +2017,11 @@ async def run_dual_chat(
         client,
         sleep_fn,
         events=attempts[1], embed_query=paired_embed,
-        dual_race=True, race_id=race_id,
+        dual_race=True, race_id=race_id, document_available=document_available, legs=[dict(x) for x in legs] if legs else None,
     )
     async def run_arm(task):
         result = await task
+        result["stages"] = finops.records(result)
         if on_first:
             on_first(result)
         return result
@@ -1920,11 +2036,12 @@ async def run_dual_chat(
             if isinstance(pair[index], Exception):
                 pair[index] = await asyncio.to_thread(
                     answer_query, query, sid, mode, db_path, events=attempts[index],
-                    dual_race=True, recovery_start=started,
+                    dual_race=True, recovery_start=started, document_available=document_available, legs=legs,
                     completed_embed_tokens=shared[3] if shared is not None else 0,
                 )
+                pair[index]["stages"] = finops.records(pair[index])
         return dict(session_id=session_id, query=query.strip(), baseline=pair[0], optimized=pair[1],
-                    delta_inr=None, delta_latency_ms=None, savings_pct=None)
+                    comparable=False, delta_inr=None, delta_latency_ms=None, savings_pct=None)
     if failures:
         error = failures[0]
         if (not allow_partial or len(failures) != 1 or not isinstance(error, Exception)
@@ -1935,26 +2052,26 @@ async def run_dual_chat(
                    "model_used": f"{DUAL_BASELINE_MODEL} → {DUAL_BACKUP_MODEL}" if pair[0] is error else DUAL_OPTIMIZED_MODEL,
                    "answer": ("Gemini rate limit reached. Please try again later."
                               if _is_quota_429_error(error) else "Gemini temporarily unavailable. Please retry.")}
+        missing["stages"] = finops.records(missing)
         return {"session_id": session_id, "query": query.strip(),
                 "baseline": missing if pair[0] is error else pair[0],
                 "optimized": missing if pair[1] is error else pair[1],
                 "delta_inr": None, "delta_latency_ms": None, "savings_pct": None}
     baseline_res, optimized_res = pair
 
-    base_cost = float(baseline_res["costs"]["total_cost_inr"])
-    opt_cost = float(optimized_res["costs"]["total_cost_inr"])
-    delta_inr = round(base_cost - opt_cost, 8)
+    base_cost, opt_cost = (finops.money(arm["costs"]["total_cost_inr"], "total_cost_inr") for arm in pair)
+    delta_inr, savings_pct = finops.savings(base_cost, opt_cost)
     delta_latency_ms = round(
         float(baseline_res["latency_ms"]) - float(optimized_res["latency_ms"]), 2
     )
-    savings_pct = round((delta_inr / base_cost) * 100.0, 2) if base_cost > 0 else 0.0
+
 
     return {
         "session_id": session_id,
         "query": query.strip(),
         "baseline": baseline_res,
         "optimized": optimized_res,
-        "delta_inr": delta_inr,
+        "delta_inr": delta_inr, "savings_inr": delta_inr,
         "delta_latency_ms": delta_latency_ms,
         "savings_pct": savings_pct,
     }

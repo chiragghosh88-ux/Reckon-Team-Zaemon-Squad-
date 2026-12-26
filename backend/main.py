@@ -7,6 +7,12 @@ import contextlib
 from html import escape
 from collections import Counter
 import json
+if __package__:
+    from . import policy_store, finops
+    from .retrieval import close_policy_reader
+else:
+    import policy_store, finops
+    from retrieval import close_policy_reader
 import logging
 import subprocess
 import sys
@@ -74,6 +80,8 @@ _kb_ready = None
 
 
 def _kb_stamp():
+    if not POLICIES_PATH.exists():
+        return None
     policy = POLICIES_PATH.stat()
     db = DB_PATH.stat()
     return (POLICIES_PATH, policy.st_dev, policy.st_ino, policy.st_size, policy.st_mtime_ns,
@@ -88,7 +96,7 @@ def _ensure_kb_ready() -> None:
     with _kb_lock:
         ensure_engine_tables(DB_PATH)
         stamp = _kb_stamp()
-        if stamp == _kb_ready:
+        if stamp is None or stamp == _kb_ready:
             return
         summary = ingest_policies(policies_path=POLICIES_PATH, db_path=DB_PATH)
         _kb_ready = stamp  # An edit during ingestion forces another sync next time.
@@ -121,13 +129,25 @@ async def private_api_responses(request: Request, call_next):
     return response
 
 
-class ChatRequest(BaseModel):
+class TripLeg(BaseModel):
+    city: str = Field(pattern=r"^[A-Za-z .'-]{1,64}$")
+    tier_or_country: str | None = Field(default=None, max_length=48)
+    hotel_nights: int = Field(ge=0, le=366)
+    meal_days: int = Field(default=0, ge=0, le=367)
+    transport: int = Field(default=0, ge=0, le=100000000)
+
+
+class TripInput(BaseModel):
+    legs: list[TripLeg] | None = Field(default=None, min_length=1, max_length=40)
+
+
+class ChatRequest(TripInput):
     session_id: str = Field(min_length=1, max_length=96)
     query: str = Field(min_length=1)
     mode: Literal["optimized", "baseline"] = "optimized"
 
 
-class DualChatRequest(BaseModel):
+class DualChatRequest(TripInput):
     allow_partial: bool = False
     local_fallback: bool = False
     stream: bool = False
@@ -162,6 +182,9 @@ def _format_chat_response(result: dict[str, Any]) -> dict[str, Any]:
     ]
     return {
         "answer": result["answer"],
+        "status": result.get("status", "policy_missing" if result["model_used"] == "missing_policy" else "ok"),
+        "missing_parameter": result.get("missing_parameter"),
+        "stages": finops.records(result),
         "citations": citations,
         "state": result["session_state"],
         "model_used": result["model_used"],
@@ -247,7 +270,7 @@ def chat(req: ChatRequest, request: Request, response: Response) -> dict[str, An
             query=clean_query,
             session_id=sid,
             db_path=DB_PATH,
-            mode=req.mode, events=events,
+            mode=req.mode, events=events, document_available=POLICIES_PATH.exists(), legs=[x.model_dump() for x in req.legs] if req.legs else None,
         )
     except Exception as exc:  # noqa: BLE001
         _raise_http_for_engine_error(exc, events)
@@ -267,8 +290,9 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
     try:
         if not quick_reply(clean_query):
             _ensure_kb_ready()
-        args = dict(allow_partial=req.allow_partial, local_fallback=req.local_fallback,
-                    session_id=sid, db_path=DB_PATH, query=clean_query)
+        args = dict(document_available=POLICIES_PATH.exists(), allow_partial=req.allow_partial, local_fallback=req.local_fallback,
+                    session_id=sid, db_path=DB_PATH, query=clean_query,
+                    legs=[x.model_dump() for x in req.legs] if req.legs else None)
         # Snapshot storage must commit both rows before returning HTTP success.
         if req.stream and not getattr(app.state, "shared_storage", False):
             return StreamingResponse(_stream_dual(args), media_type="application/x-ndjson",
@@ -306,12 +330,13 @@ async def _stream_dual(args):
 
 
 def _dual_response(dual):
+    finops.validate_pair(dual)
     return {
         "query": dual["query"],
         "session_id": dual["session_id"],
         "baseline": _format_chat_response(dual["baseline"]),
         "optimized": _format_chat_response(dual["optimized"]),
-        "delta_inr": dual["delta_inr"],
+        "delta_inr": dual["delta_inr"], "savings_inr": dual["delta_inr"],
         "delta_latency_ms": dual["delta_latency_ms"],
         "savings_pct": dual["savings_pct"],
     }
@@ -505,9 +530,9 @@ def upload_policies(req: PolicyUploadRequest) -> dict[str, Any]:
             with tempfile.TemporaryDirectory(dir=POLICIES_PATH.parent) as directory:
                 staged = Path(directory) / "policies.md"
                 staged.write_text(markdown_text + "\n", encoding="utf-8")
-                summary = ingest_policies(policies_path=staged, db_path=DB_PATH)
-                staged.replace(POLICIES_PATH)
-            evicted = invalidate_stale_cache(db_path=DB_PATH)
+                summary = ingest_policies(policies_path=staged, db_path=DB_PATH, publish_to=POLICIES_PATH)
+            close_policy_reader(DB_PATH)
+            evicted = summary["stale_cache_evicted"]
             _kb_ready = _kb_stamp()
     except Exception as exc:  # noqa: BLE001
         _raise_http_for_engine_error(exc)
@@ -517,6 +542,7 @@ def upload_policies(req: PolicyUploadRequest) -> dict[str, Any]:
         "status": "updated",
         "filename": req.filename,
         "ingestion": summary,
+        "policy_version_id": summary["policy_version_id"],
         "stale_cache_evicted": evicted,
     }
 
@@ -546,3 +572,38 @@ def live_benchmark() -> dict[str, Any]:
         raise HTTPException(502, "Benchmark failed. Check model access, quotas and server setup.") from None
     finally:
         _benchmark_lock.release()
+
+@app.get("/api/admin/cache", dependencies=[Depends(require_admin)])
+def cache_metrics():
+    ensure_engine_tables(DB_PATH)
+    with contextlib.closing(get_connection(DB_PATH)) as conn, conn:
+        return policy_store.metrics(conn)
+
+
+@app.get("/api/policies/versions", dependencies=[Depends(require_admin)])
+def versions():
+    _ensure_kb_ready()
+    with contextlib.closing(get_connection(DB_PATH)) as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT policy_version_id,sha256,created_at,active FROM policy_versions ORDER BY rowid DESC")]
+
+
+@app.post("/api/policies/{version_id}/rollback", dependencies=[Depends(require_admin)])
+def rollback(version_id: str):
+    global _kb_ready
+    with _kb_lock:
+        ensure_engine_tables(DB_PATH)
+        _kb_ready = None
+        try:
+            with contextlib.closing(get_connection(DB_PATH)) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                markdown, removed = policy_store.restore(conn, version_id)
+                with tempfile.TemporaryDirectory(dir=POLICIES_PATH.parent) as directory:
+                    staged = Path(directory) / "policies.md"
+                    staged.write_text(markdown, encoding="utf-8")
+                    policy_store.publish(conn, staged, POLICIES_PATH)
+        except KeyError:
+            raise HTTPException(404, "Unknown policy version") from None
+        close_policy_reader(DB_PATH)
+        _kb_ready = _kb_stamp()
+        return dict(status="restored", policy_version_id=version_id, stale_cache_evicted=removed)

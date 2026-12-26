@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+if __package__:
+    from . import policy_store
+else:
+    import policy_store
 import os
 import re
 import sqlite3
@@ -176,6 +180,7 @@ def ingest_policies(
     policies_path: Path = POLICIES_PATH,
     db_path: Path = DB_PATH,
     client: genai.Client | None = None,
+    publish_to: Path | None = None,
 ) -> dict[str, Any]:
     """Parse policies.md, skip unchanged sections via SHA-256, and embed updates."""
     if not policies_path.exists():
@@ -186,6 +191,7 @@ def ingest_policies(
 
     with contextlib.closing(get_connection(db_path)) as conn, conn:
         init_db(conn)
+        conn.execute("BEGIN IMMEDIATE")
 
         existing_hashes = {
             row["section_id"]: row["sha256_hash"]
@@ -243,9 +249,17 @@ def ingest_policies(
             _upsert_fts_row(conn, section_id, sec["topic"], sec["content"])
             embedded += 1
 
-        conn.commit()
+        version, changed = policy_store.snapshot(conn, markdown_text)
+        evicted = 0
+        if publish_to:
+            if changed:
+                evicted = policy_store.purge(conn)
+            policy_store.publish(conn, policies_path, publish_to)
+        else:
+            conn.commit()
 
     return {
+        "policy_version_id": version, "stale_cache_evicted": evicted,
         "total_sections": len(sections),
         "embedded": embedded,
         "skipped": skipped,
