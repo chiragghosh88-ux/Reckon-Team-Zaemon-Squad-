@@ -1563,6 +1563,8 @@
                            ["504", "gateway timeout (504)"], ["timeout", "request timed out"]]
             .filter(([key]) => failed.some(arm => arm.provider_events?.[key])).map(([, label]) => label);
           savingsBar.textContent = "Local policy fallback · Gemini " + (reasons.join(", ") || "did not respond") + " · Savings excluded";
+        } else if (baselineCompare.provider_events?.unconfirmed_hedge_usage) {
+          savingsBar.textContent = "Fastest Flash answer shown · Second request cost unconfirmed · Savings excluded";
         } else if (baselineCompare.unavailable || primary.unavailable) {
           savingsBar.textContent = "Incomplete comparison · Only completed responses are recorded. Savings unavailable.";
         }
@@ -1608,7 +1610,7 @@
       const baseReady = arm.mode === "baseline";
       const pending = {pending: true, mode: baseReady ? "optimized" : "baseline",
         model_used: el(baseReady ? "lite-version" : "base-version").textContent,
-        answer: "Temporary failures are retried automatically."};
+        answer: "Generating the policy answer…"};
       const card = appendAssistantCard(baseReady ? pending : arm, baseReady ? arm : pending,
         {delta_inr: null, savings_pct: null});
       card.id = "loading-indicator";

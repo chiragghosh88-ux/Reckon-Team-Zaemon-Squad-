@@ -67,8 +67,9 @@ LLM_JITTER_MAX_SEC = _env_float("RECKON_LLM_JITTER_MAX_SEC", 0.25)
 LLM_TIMEOUT_MS = _env_int("RECKON_LLM_TIMEOUT_MS", 25000)
 
 # Leave room for two independent Flash calls and bounded backoff on transient outages.
-DUAL_ATTEMPT_MS = _env_int("RECKON_DUAL_ATTEMPT_MS", 35000)
-DUAL_BUDGET_MS = _env_int("RECKON_DUAL_BUDGET_MS", 90000)
+DUAL_HEDGE_MS = _env_int("RECKON_DUAL_HEDGE_MS", 2000)
+DUAL_ATTEMPT_MS = _env_int("RECKON_DUAL_ATTEMPT_MS", 5000)
+DUAL_BUDGET_MS = _env_int("RECKON_DUAL_BUDGET_MS", 15000)
 
 # Published Production Rate Card (INR, 1 USD = ₹92.94)
 USD_TO_INR = _env_float("RECKON_USD_TO_INR", 92.94)

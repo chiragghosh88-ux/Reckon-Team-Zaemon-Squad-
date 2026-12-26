@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import queue
 if __package__:
     from . import policy_store, itinerary, finops, conversation
 else:
@@ -54,7 +55,7 @@ try:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
+        LLM_TIMEOUT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -101,7 +102,7 @@ except ImportError:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
+        LLM_TIMEOUT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -900,6 +901,123 @@ class FlashHealth:
 _flash_health = FlashHealth()
 
 
+def _read_generation(response, prompt, system_instruction, events):
+    text = (getattr(response, "text", None) or "").strip()
+    if not text:
+        raise RuntimeError("UNAVAILABLE: empty generation result")
+    usage = getattr(response, "usage_metadata", None)
+    prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
+    completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+    if not prompt_tokens or (not completion_tokens and text):
+        events["estimated_usage_turns"] += 1
+        prompt_tokens = prompt_tokens or _estimate_tokens(system_instruction + "\n" + prompt)
+        completion_tokens = completion_tokens or _estimate_tokens(text)
+    completion_tokens += int(getattr(usage, "thoughts_token_count", 0) or 0)
+    return text, prompt_tokens, completion_tokens
+
+
+def _race_flash(client, model, prompt, system, secondary, health, events, sleep_fn, retries, delay):
+    """Only this coordinator chooses a winner. Workers never write chat or ledger rows."""
+    models = [model, DUAL_BACKUP_MODEL]
+    if health and health.backup_first():
+        models.reverse()
+        events["backup_first"] += 1
+    deadline = time.monotonic() + DUAL_BUDGET_MS / 1000
+    hedge_at = time.monotonic() + max(0, DUAL_HEDGE_MS) / 1000
+    stop = threading.Event()
+    completed = queue.Queue()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    pending = {}
+
+    def attempt(index, counters):
+        target = models[index]
+        active = client
+        for retry in range(2 + retries):
+            remaining = round((deadline - time.monotonic()) * 1000)
+            if stop.is_set() or remaining <= 0:
+                raise TimeoutError("Dual Race generation deadline")
+            try:
+                counters["generation_attempts"] += 1
+                response = _call_generate_with_timeout(
+                    active, target, prompt, system, min(DUAL_ATTEMPT_MS, remaining))
+                return _read_generation(response, prompt, system, counters)
+            except Exception as exc:
+                _record_provider_error(counters, exc)
+                if stop.is_set():
+                    raise
+                if _is_quota_429_error(exc):
+                    if secondary is None or active is secondary:
+                        raise
+                    active = secondary
+                    counters["secondary_switches"] += 1
+                elif index and retry < retries and _is_retryable_genai_error(exc):
+                    counters["retries"] += 1
+                    sleep_fn(min(delay * 2**retry, max(0, deadline - time.monotonic())))
+                else:
+                    raise
+
+    def launch(index):
+        counters = Counter()
+        future = pool.submit(attempt, index, counters)
+        pending[future] = index, counters
+        future.add_done_callback(completed.put)
+
+    def log_extra(future):
+        if future.cancelled() or future.exception() is not None:
+            return
+        _, inputs, outputs = future.result()
+        rates = ((BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M) if other == DUAL_BACKUP_MODEL
+                 else (BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M))
+        finops.LOG.info("extra_flash_usage model=%s prompt=%d completion=%d cost_inr=%.8f",
+                        other, inputs, outputs, (inputs*rates[0] + outputs*rates[1])/1e6)
+
+    launched = False
+    launch(0)
+    try:
+        while pending:
+            until = deadline if launched else min(deadline, hedge_at)
+            try:
+                future = completed.get(timeout=max(0, until - time.monotonic()))
+            except queue.Empty:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Dual Race generation deadline") from None
+                events["hedges"] += 1
+                launched = True
+                launch(1)
+                continue
+            index, counters = pending.pop(future)
+            events.update(counters)
+            target = models[index]
+            try:
+                answer, inputs, outputs = future.result()
+            except Exception as exc:
+                if not (_is_retryable_genai_error(exc) or getattr(exc, "code", None) == 404):
+                    raise
+                if health:
+                    health.record(target, False)
+                if not launched:
+                    launched = True
+                    launch(1)
+                elif not pending:
+                    raise
+                continue
+            stop.set()
+            if health:
+                health.record(target, True)
+            if index:
+                events["model_fallbacks"] += 1
+            for loser, (other_index, _) in pending.items():
+                if not loser.cancel():
+                    other = models[other_index]
+                    events["generation_attempts"] += 1
+                    events["unconfirmed_hedge_usage"] += 1
+                    loser.add_done_callback(log_extra)
+            return answer, target, inputs, outputs, bool(index)
+    finally:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _generate_with_retry_and_fallback(
     client: genai.Client,
     model: str,
@@ -916,13 +1034,11 @@ def _generate_with_retry_and_fallback(
 ) -> tuple[str, str, int, int, bool]:
     """Call Gemini with secondary-key 429 retry, backoff on 503/504, and LITE_MODEL fallback."""
     events = events if events is not None else Counter()
-    models_to_try = [model]
     if standard_backup:
-        models_to_try.append(DUAL_BACKUP_MODEL)
-        if health and health.backup_first():
-            models_to_try.reverse()
-            events["backup_first"] += 1
-    elif allow_fallback and model != LITE_MODEL:
+        return _race_flash(client, model, prompt, system_instruction, secondary_client, health,
+                           events, sleep_fn, min(max_retries, REASONING_MAX_RETRIES), base_delay)
+    models_to_try = [model]
+    if allow_fallback and model != LITE_MODEL:
         models_to_try.append(LITE_MODEL)
 
     last_exc: Exception | None = None
@@ -939,10 +1055,6 @@ def _generate_with_retry_and_fallback(
             if target_model == STRONG_MODEL
             else max_retries
         )
-        # Switch promptly on a provider failure rather than retrying a slow
-        # primary twice. Allow one same-model retry on the backup.
-        if standard_backup:
-            model_retries = 0 if idx == 0 else min(max_retries, REASONING_MAX_RETRIES)
         clients_to_try = [client]
         if secondary_client is not None:
             clients_to_try.append(secondary_client)
@@ -954,7 +1066,7 @@ def _generate_with_retry_and_fallback(
                     timeout = DUAL_ATTEMPT_MS if deadline is not None else LLM_TIMEOUT_MS
                     if deadline is not None:
                         remaining = int((deadline - time.monotonic()) * 1000)
-                        if remaining < 10000:
+                        if remaining <= 0:
                             raise TimeoutError("Dual Race generation deadline")
                         timeout = min(timeout, remaining)
                     events["generation_attempts"] += 1
@@ -965,27 +1077,12 @@ def _generate_with_retry_and_fallback(
                         system_instruction,
                         timeout,
                     )
-                    text = (getattr(response, "text", None) or "").strip()
-                    if not text and not getattr(response, "candidates", None) and not getattr(response, "prompt_feedback", None):
-                        raise RuntimeError("UNAVAILABLE: empty generation result")
-                    usage = getattr(response, "usage_metadata", None)
-                    prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
-                    completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-                    if not prompt_tokens or (not completion_tokens and text):
-                        events["estimated_usage_turns"] += 1
-                        prompt_tokens = prompt_tokens or _estimate_tokens(system_instruction + "\n" + prompt)
-                        completion_tokens = completion_tokens or _estimate_tokens(text)
-                    completion_tokens += int(getattr(usage, "thoughts_token_count", 0) or 0)
-                    if health:
-                        health.record(target_model, True)
+                    text, prompt_tokens, completion_tokens = _read_generation(
+                        response, prompt, system_instruction, events)
                     return text, target_model, prompt_tokens, completion_tokens, fallback_triggered
                 except Exception as exc:  # noqa: BLE001
                     _record_provider_error(events, exc)
                     last_exc = exc
-                    if health and (_is_retryable_genai_error(exc) or getattr(exc, "code", None) == 404):
-                        health.record(target_model, False)
-                    if standard_backup and idx == 0 and getattr(exc, "code", None) == 404:
-                        break
                     if (
                         _is_quota_429_error(exc)
                         and secondary_client is not None
@@ -993,9 +1090,6 @@ def _generate_with_retry_and_fallback(
                     ):
                         events["secondary_switches"] += 1
                         switched_to_secondary = True
-                        break
-                    if standard_backup and _is_quota_429_error(exc):
-                        # Do not immediately resubmit to the same rate-limited model and key.
                         break
                     if _is_retryable_genai_error(exc):
                         if deadline is not None and time.monotonic() >= deadline - 1:
@@ -1700,7 +1794,7 @@ def answer_query(
             _record_exchange(conn, session_id, clean_query, answer)
             _save_session_state(conn, session_id, new_state)
             _record_cost_ledger(
-                conn, race_id=race_id,
+                conn, race_id=None if events["unconfirmed_hedge_usage"] else race_id,
                 session_id=session_id,
                 mode="baseline",
                 query=clean_query,
@@ -2058,6 +2152,10 @@ async def run_dual_chat(
                 "optimized": missing if pair[1] is error else pair[1],
                 "delta_inr": None, "delta_latency_ms": None, "savings_pct": None}
     baseline_res, optimized_res = pair
+
+    if attempts[0]["unconfirmed_hedge_usage"]:
+        return dict(session_id=session_id, query=query.strip(), baseline=baseline_res, optimized=optimized_res,
+                    comparable=False, delta_inr=None, delta_latency_ms=None, savings_pct=None)
 
     base_cost, opt_cost = (finops.money(arm["costs"]["total_cost_inr"], "total_cost_inr") for arm in pair)
     delta_inr, savings_pct = finops.savings(base_cost, opt_cost)

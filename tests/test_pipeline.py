@@ -206,7 +206,7 @@ def test_backup_has_time_even_after_slow_primary():
     def generate(client, model, prompt, system, timeout):
         windows.append(timeout)
         if len(windows) == 1:
-            now[0] += 34
+            now[0] += 4
             raise TimeoutError
         return SimpleNamespace(text="OK")
 
@@ -216,7 +216,7 @@ def test_backup_has_time_even_after_slow_primary():
         answer = engine._generate_with_retry_and_fallback(
             None, config.DUAL_BASELINE_MODEL, "hotel", "policy",
             standard_backup=True, allow_fallback=False, health=health)
-        assert windows == [35000, 35000]
+        assert windows == [5000, 5000]
         assert answer[1] == config.DUAL_BACKUP_MODEL
         assert health.backup_first()
         now[0] += 121
@@ -286,3 +286,53 @@ def test_international_origin_is_not_destination(app):
     assert abroad["state"]["pending_slot"] == "city"
     assert abroad["state"]["amount"] is None
     assert app.query(app.a, "London")["state"]["amount"] == 60000
+
+
+@pytest.mark.parametrize("winner", [config.DUAL_BASELINE_MODEL, config.DUAL_BACKUP_MODEL])
+def test_first_valid_flash_wins_without_waiting(app, monkeypatch, winner):
+    import threading
+    started = threading.Event()
+    release = threading.Event()
+    original = app.models.generate_content
+    calls = []
+
+    def generate(model, **kwargs):
+        calls.append(model)
+        if model == config.DUAL_BACKUP_MODEL:
+            started.set()
+        if model == winner:
+            assert started.wait(1)
+        else:
+            assert release.wait(3)
+        return original(model=model, **kwargs)
+
+    monkeypatch.setattr(engine, "DUAL_HEDGE_MS", 20)
+    monkeypatch.setattr(app.models, "generate_content", generate)
+    try:
+        pair = dual(app, "Mumbai hotel limit?")
+        arm = pair["baseline"]
+        assert calls == [config.DUAL_BASELINE_MODEL, config.DUAL_BACKUP_MODEL]
+        assert arm["model_used"] == winner
+        assert arm["provider_events"]["hedges"] == 1
+        assert arm["provider_events"]["unconfirmed_hedge_usage"] == 1
+        assert pair["savings_pct"] is None
+        assert arm["latency_ms"] < 2000
+        assert len(app.ledger(app.a)["recent_turns"]) == 2
+    finally:
+        release.set()
+
+
+def test_empty_flash_cannot_win(app, monkeypatch):
+    from types import SimpleNamespace
+    original = app.models.generate_content
+
+    def generate(model, **kwargs):
+        if model == config.DUAL_BASELINE_MODEL:
+            return SimpleNamespace(text="  ", candidates=[object()])
+        return original(model=model, **kwargs)
+
+    monkeypatch.setattr(app.models, "generate_content", generate)
+    arm = dual(app, "Hotel in Mumbai")["baseline"]
+    assert arm["model_used"] == config.DUAL_BACKUP_MODEL
+    assert arm["answer"].strip()
+    assert not arm["provider_events"].get("hedges")
