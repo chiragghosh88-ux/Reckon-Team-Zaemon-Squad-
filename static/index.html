@@ -8,28 +8,28 @@
   <link rel="icon" href="data:," />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #fafafa;
+      --bg: #F8FAFC;
       --surface: #ffffff;
-      --border: #e5e7eb;
+      --border: #E2E8F0;
       --border-strong: #d1d5db;
-      --text: #111827;
+      --text: #0F172A;
       --text-secondary: #4b5563;
-      --text-muted: #6b7280;
-      --emerald: #047857;
-      --emerald-bg: #f0fdf4;
+      --text-muted: #64748B;
+      --emerald: #059669;
+      --emerald-bg: #ECFDF5;
       --emerald-border: #bbf7d0;
-      --amber: #b45309;
-      --amber-bg: #fffbeb;
+      --amber: #D97706;
+      --amber-bg: #FFFBEB;
       --amber-border: #fde68a;
       --blue: #1d4ed8;
       --blue-bg: #eff6ff;
       --blue-border: #bfdbfe;
       --red: #b91c1c;
       --red-bg: #fef2f2;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
     * { box-sizing: border-box; }
@@ -45,7 +45,7 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    .num {
+    .num, #pricing :is(dd, fieldset strong, input[type=number]), #performance-dialog td:not(:first-child) {
       font-family: var(--mono);
       font-variant-numeric: tabular-nums;
       font-feature-settings: "tnum" 1;
@@ -290,11 +290,12 @@
       scroll-behavior: smooth;
       scrollbar-width: thin;
       scrollbar-color: #cbd5e1 transparent;
-      padding: 14px 16px;
+      padding: 22px 16px 16px;
+      scroll-padding-block-start: 20px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      background: var(--surface);
+      gap: 14px;
+      background: var(--bg);
     }
 
     .empty-state {
@@ -315,7 +316,7 @@
       background: var(--text);
       color: #ffffff;
       font-size: 13px;
-      line-height: 1.45;
+      line-height: 1.55;
       overflow-wrap: anywhere;
       word-break: break-word;
     }
@@ -368,8 +369,13 @@
       word-break: break-word;
     }
 
+    .default-models { font-size: 11px; line-height: 1.55; }
     .dual-col {
-      border-radius: 6px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      background: var(--surface);
+      box-shadow: 0 1px 2px rgb(15 23 42 / 5%), 0 3px 8px rgb(15 23 42 / 4%);
       display: flex;
       flex-direction: column;
       min-width: 0;
@@ -377,35 +383,19 @@
       overflow: visible;
     }
 
-    .dual-col-baseline {
-      border: 1px solid #fde68a;
-      background: #fffbeb;
-    }
-
-    .dual-col-optimized {
-      border: 1px solid #a7f3d0;
-      border-left: 3px solid #10b981;
-      background: #ffffff;
-    }
+    .dual-col-baseline { --accent: var(--amber); --tint: var(--amber-bg); }
+    .dual-col-optimized { --accent: var(--emerald); --tint: var(--emerald-bg); }
 
     .dual-col-head {
-      padding: 7px 10px;
+      background: var(--tint);
+      border-radius: 6px 6px 0 0;
+      padding: 9px 11px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
       flex-wrap: wrap;
-    }
-
-    .dual-col-baseline .dual-col-head {
-      background: #fef9e7;
-      border-bottom-color: #fde68a;
-    }
-
-    .dual-col-optimized .dual-col-head {
-      background: #f0fdf4;
-      border-bottom-color: #d1fae5;
     }
 
     .dual-col-stats {
@@ -419,14 +409,7 @@
       flex-wrap: wrap;
     }
 
-    .dual-col-baseline .dual-col-stats {
-      border-bottom-color: #fde68a;
-      color: var(--amber);
-    }
-
-    .dual-col-optimized .dual-col-stats {
-      border-bottom-color: #e5e7eb;
-    }
+    .dual-col-stats strong { color: var(--accent); font-weight: 700; }
 
     .dual-col .dual-answer {
       flex: 1;
@@ -435,7 +418,7 @@
     .dual-savings-bar {
       padding: 7px 12px;
       border-top: 1px solid #a7f3d0;
-      background: #f0fdf4;
+      background: var(--emerald-bg);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -586,7 +569,7 @@
       display: flex;
     }
 
-    .seg-llm { background: #111827; }
+    .seg-llm { background: #0F172A; }
     .seg-vec { background: #d97706; }
     .seg-inf { background: #9ca3af; }
 
@@ -674,6 +657,17 @@
       .right-pane { flex: none; height: auto; overflow: visible; }
     }
 
+    /* Align both responses even when one fallback badge wraps. */
+    @media (min-width: 901px) {
+      @supports (grid-template-rows: subgrid) {
+        .dual-compare-grid > .dual-col {
+          display: grid;
+          grid-row: span 4;
+          grid-template-rows: subgrid;
+          row-gap: 0;
+        }
+      }
+    }
     @media (max-width: 900px) {
       .dual-compare-grid { grid-template-columns: 1fr; }
     }
@@ -736,10 +730,6 @@
     .starter-prompts .btn { border-radius: 16px; font-size: 11.5px; }
     .dual-col-head > div, .model-badge { min-width: 0; max-width: 100%; }
     .tag.model-badge { font-size: 11.5px; font-weight: 650; line-height: 1.35; padding: 2px 6px; letter-spacing: -.01em; }
-    .model-strip { display:flex; flex:none; flex-wrap:wrap; gap:5px 8px; padding:6px 12px;
-      background:var(--surface); border-top:1px solid var(--border); }
-    .model-strip [hidden] { display:none; }
-    .model-strip .tag { flex-wrap:wrap; }
     .model-badge { overflow-wrap:anywhere; white-space:normal; }
     .history-table .model-badge { font-size: 11px; padding-inline: 4px; }
     .dual-col-stats { gap: 4px 10px; line-height: 1.45; font-variant-numeric: tabular-nums; }
@@ -792,7 +782,7 @@
       .section-bar { padding: 9px 12px; }
       .section-bar .segmented { width: 100%; }
       .section-bar .seg-btn { flex: 1; padding-block: 6px; }
-      .chat-stream { padding: 12px; }
+      .chat-stream { padding: 18px 12px 12px; }
       .left-pane { height: clamp(540px, 78dvh, 710px); }
       .meta-strip { padding: 7px 12px; }
       .stack-panel { padding: 10px 12px; }
@@ -823,6 +813,21 @@
   <link rel="stylesheet" href="/static/policies.css" />
   <link rel="stylesheet" href="/static/pricing.css" />
   <link rel="stylesheet" href="/static/dashboard.css" />
+  <style>
+    :root[data-theme=dark] {
+      --bg: #0B0F19;
+      --surface: #111827;
+      --border: #1E293B;
+    }
+    :root[data-theme=dark] .dual-col {
+      background: var(--surface);
+      border-color: var(--border);
+      border-top-color: var(--accent);
+    }
+    :root[data-theme=dark] .dual-col :is(.dual-col-head, .dual-col-stats) {
+      border-bottom-color: var(--border);
+    }
+  </style>
 </head>
 <body>
   <div class="app-shell">
@@ -874,6 +879,7 @@
         <div id="chat-messages" class="chat-stream">
           <div class="empty-state">
             Every query in <strong>Dual Race</strong> runs Unoptimized Baseline and RECKON Optimized concurrently into separate ledgers for live accuracy, latency, and ₹ cost comparison.
+            <p class="default-models">Default models · <span>{{DUAL_BASE}}</span> / <span>{{DUAL_LITE}}</span></p>
             <div class="starter-prompts" id="starters">
               <button class="btn" type="button">What is the monthly broadband cap?</button>
               <button class="btn" type="button">Hotel limit in London?</button>
@@ -881,11 +887,6 @@
           </div>
         </div>
 
-        <div class="model-strip" role="group" aria-label="Configured Gemini models">
-          <span class="tag amber model-badge">Baseline · <span id="base-version" data-dual="{{DUAL_BASE}}" data-single="{{SINGLE_BASE}}">{{DUAL_BASE}}</span></span>
-          <span class="tag emerald model-badge">RECKON · <span id="lite-version" data-dual="{{DUAL_LITE}}" data-single="{{SINGLE_LITE}}">{{DUAL_LITE}}</span></span>
-          <span id="strong-version" class="tag emerald model-badge" hidden>Complex queries · {{SINGLE_STRONG}}</span>
-        </div>
         <form id="chat-form" class="composer">
           <input id="query-input" type="text" aria-label="Reimbursement question" placeholder="Ask about reimbursements…" autocomplete="off" autofocus />
           <button id="btn-send" class="btn btn-send" type="submit">Send</button>
@@ -1180,7 +1181,12 @@
     function scrollChatToBottom() {
       const stream = el("chat-messages");
       if (stream) {
-        stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
+        // Keep the start of a long turn visible instead of scrolling past its question.
+        const prompts = stream.querySelectorAll(".msg-user");
+        const prompt = prompts[prompts.length - 1];
+        const top = prompt ? stream.scrollTop + prompt.getBoundingClientRect().top
+          - stream.getBoundingClientRect().top - 18 : stream.scrollHeight;
+        stream.scrollTo({ top, behavior: "smooth" });
       }
     }
 
@@ -1293,7 +1299,7 @@
       el("context-counts").textContent = "Local units · Baseline " + (baseUnits ?? "—") + " · RECKON " + (optUnits ?? "—");
       const setKpi = (id, amount) => {
         const node = el(id);
-        node.textContent = amount == null ? "—" : (amount < 0 ? "−₹" : "₹") + Math.abs(amount).toFixed(8);
+        node.textContent = amount == null ? "—" : (amount < 0 ? "−₹" : "₹") + Math.abs(amount).toFixed(4);
       };
       setKpi("kpi-base-spend", hasBase ? baseTotal : null);
       setKpi("kpi-opt-spend", hasOpt ? optTotal : null);
@@ -1363,6 +1369,7 @@
 
     function formatInlineMarkdown(escapedLine) {
       return escapedLine
+        .replace(/₹[\d,]+(?:\.\d+)?|\d+(?:\.\d+)?%/g, '<span class="num">$&</span>')
         .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
         .replace(/`([^`]+)`/g, "<code>$1</code>");
     }
@@ -1446,8 +1453,8 @@
       return wrap;
     }
 
-    function modelBadge(result, inCard = false) {
-      const model = result.model_used || result.routed_model || "—";
+    function modelBadge(result) {
+      const model = result.model_used || "—";
       const labels = {
         local_fallback: "Local policy fallback", greeting: "Local greeting", out_of_scope: "Local scope check", missing_policy: "Missing policy",
         python_calculator: "Python calculator", policy_lookup: "Python · Policy lookup",
@@ -1456,11 +1463,8 @@
       };
       const label = Object.hasOwn(labels, model) ? labels[model] : model;
       const color = result.mode === "baseline" ? "amber" : "emerald";
-      // Local answers use no Gemini tokens. Distinguish the configured model from execution.
-      const version = el(result.mode === "baseline" ? "base-version" : "lite-version").textContent;
-      const configured = inCard && Object.hasOwn(labels, model)
-        ? `<span class="tag model-badge ${color}">Configured · ${escapeHtml(version)}</span>` : "";
-      return `${configured}<span class="tag model-badge ${color}" title="${escapeHtml(model)}">${escapeHtml(label)}</span>`;
+      if (result.pending) return "";
+      return `<span class="tag model-badge ${color}" title="${escapeHtml(model)}">${escapeHtml(label)}</span>`;
     }
 
     function appendAssistantCard(primary, baselineCompare = null, dualSavings = null) {
@@ -1484,7 +1488,7 @@
           <div class="dual-col-head">
             <span class="tag amber" style="font-weight:600;">UNOPTIMIZED BASELINE</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
-              ${modelBadge(baselineCompare, true)}
+              ${modelBadge(baselineCompare)}
               ${bFallbackTag}
             </div>
           </div>
@@ -1521,7 +1525,7 @@
             <span class="tag emerald" style="font-weight:600;">RECKON OPTIMIZED</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              ${modelBadge(primary, true)}
+              ${modelBadge(primary)}
               ${oFallbackTag}
             </div>
           </div>
@@ -1582,7 +1586,7 @@
             <span class="tag ${isBase ? "amber" : "emerald"}" style="font-weight:600;">${isBase ? "UNOPTIMIZED BASELINE" : "RECKON OPTIMIZED"}</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
               ${cachePill}
-              ${modelBadge(primary, true)}
+              ${modelBadge(primary)}
               ${sFallbackTag}
               <span class="tag num">${Number(primary.latency_ms).toFixed(0)} ms</span>
               <span class="tag num"><strong>${fmtMicro(primary.total_turn_cost_inr)}</strong></span>
@@ -1609,7 +1613,6 @@
       removeLoadingCard();
       const baseReady = arm.mode === "baseline";
       const pending = {pending: true, mode: baseReady ? "optimized" : "baseline",
-        model_used: el(baseReady ? "lite-version" : "base-version").textContent,
         answer: "Generating the policy answer…"};
       const card = appendAssistantCard(baseReady ? pending : arm, baseReady ? arm : pending,
         {delta_inr: null, savings_pct: null});
@@ -1752,11 +1755,6 @@
     function setMode(mode, activeId, cls) {
       if (isSending) return;
       currentMode = mode;
-      for (const id of ["base-version", "lite-version"]) {
-        const version = el(id);
-        version.textContent = mode === "dual" ? version.dataset.dual : version.dataset.single;
-      }
-      el("strong-version").hidden = mode !== "optimized";
       ["mode-dual", "mode-optimized", "mode-baseline"].forEach((id) => {
         el(id).classList.remove("active", "dual", "baseline");
       });
