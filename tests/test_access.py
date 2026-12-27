@@ -294,7 +294,7 @@ class AccessTests(unittest.TestCase):
         self.assertIn("6,500", retry["answer"])
 
     def test_dual_race_pins_actual_calls_and_records_both_models(self):
-        query = "Compare both broadband and fitness reimbursement rules"
+        query = "What is my monthly broadband cap?"
         with patch.object(self.models, "generate_content", wraps=self.models.generate_content) as calls, \
              patch.object(engine, "BASELINE_MODEL", "standalone-baseline"), \
              patch.object(engine, "STRONG_MODEL", "standalone-strong"), \

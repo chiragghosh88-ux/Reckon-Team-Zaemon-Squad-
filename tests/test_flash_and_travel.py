@@ -186,3 +186,37 @@ def test_quota_retry_after_is_bounded_and_transient_failures_stay_retryable():
     assert events["quota_minute"] == 1
     assert engine._record_provider_error(events, RuntimeError("429 retry in 200s")) == 60
     assert engine._record_provider_error(events, RuntimeError("503 UNAVAILABLE")) == 0
+
+
+def test_dual_complex_flash_vs_simple_lite_pricing(app):
+    for question, model, rates in (
+        ("What is my monthly broadband cap?", config.DUAL_OPTIMIZED_MODEL,
+         (config.FAST_INPUT_PER_1M, config.FAST_OUTPUT_PER_1M)),
+        ("Can I claim broadband and gym?", config.DUAL_BASELINE_MODEL,
+         (config.BASELINE_INPUT_PER_1M, config.BASELINE_OUTPUT_PER_1M)),
+    ):
+        pair = dual(app, question)
+        assert pair["baseline"]["model_used"] == config.DUAL_BASELINE_MODEL
+        arm = pair["optimized"]
+        assert arm["routed_model"] == arm["model_used"] == model
+        tokens = arm["tokens"]
+        expected = (tokens["prompt"] * rates[0] + tokens["completion"] * rates[1]) / 1e6
+        assert arm["cost_breakdown_inr"]["stage_07_llm"] == round(expected, 8)
+        assert len(arm["stages"]) == 8
+
+
+def test_dual_complex_only_reckon_can_degrade_to_lite(app):
+    original = app.models.generate_content
+
+    def serve(*args, **kwargs):
+        if kwargs["model"] == config.DUAL_BASELINE_MODEL:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return original(*args, **kwargs)
+
+    with patch.object(app.models, "generate_content", side_effect=serve):
+        pair = dual(app, "Can I claim broadband and gym?")
+    assert pair["baseline"]["model_used"] == config.DUAL_BACKUP_MODEL
+    arm = pair["optimized"]
+    assert arm["routed_model"] == config.DUAL_BASELINE_MODEL
+    assert arm["model_used"] == config.DUAL_OPTIMIZED_MODEL
+    assert arm["fallback_triggered"]

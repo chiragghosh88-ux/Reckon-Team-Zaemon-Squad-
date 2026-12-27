@@ -1469,7 +1469,9 @@ def _calculate_stage_costs(
                 in_rate, out_rate = BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
         else:
             context_rate = OPTIMIZED_CONTEXT_PER_1K_TOKENS
-            if model_used == STRONG_MODEL:
+            if model_used == DUAL_BASELINE_MODEL:
+                in_rate, out_rate = _flash_rates(model_used)
+            elif model_used == STRONG_MODEL:
                 in_rate, out_rate = REASONING_INPUT_PER_1M, REASONING_OUTPUT_PER_1M
             else:
                 in_rate, out_rate = FAST_INPUT_PER_1M, FAST_OUTPUT_PER_1M
@@ -2010,9 +2012,8 @@ def answer_query(
     if not local and not cached:
         routed_model, top_k, routing_reason = classify_query_complexity(clean_query)
         if dual_race:
-            # Complexity still controls retrieval depth, never the comparison model.
-            routed_model = DUAL_OPTIMIZED_MODEL
-            routing_reason = "dual_flash_lite"
+            routed_model = (DUAL_OPTIMIZED_MODEL if routing_reason == "single_rule_lookup"
+                            else DUAL_BASELINE_MODEL)
         retrieval = hybrid_search(
             normalized, active_topic=gate_topic or prev_state.get("active_topic"),
             top_k=top_k, adaptive=True, db_path=db_path, client=client, query_vec=query_vec,
@@ -2069,12 +2070,29 @@ def answer_query(
         sys_prompt, user_prompt = _build_optimized_prompt(normalized, new_state, chunks)
         if bilingual:
             sys_prompt += "\n" + language_hint(clean_query)
-        answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
-            _generate_with_retry_and_fallback(
-                client, routed_model, user_prompt, sys_prompt, allow_fallback=not dual_race,
-                sleep_fn=sleep_fn, secondary_client=secondary_client, events=events,
-            )
-        )
+        def generate(target, **options):
+            return _generate_with_retry_and_fallback(
+                client, target, user_prompt, sys_prompt, allow_fallback=not dual_race,
+                sleep_fn=sleep_fn, secondary_client=secondary_client, events=events, **options)
+
+        if dual_race and routed_model == DUAL_BASELINE_MODEL:
+            # Keep the compact prompt. Only RECKON may degrade to Lite on an outage.
+            try:
+                if flash_health and flash_health.paused((routed_model, False)) and (
+                    secondary_client is None or flash_health.paused((routed_model, True))
+                ):
+                    events["cooldown_skips"] += 1
+                    raise RuntimeError("UNAVAILABLE: Flash quota cooldown")
+                answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = generate(
+                    routed_model, max_retries=0)
+            except Exception as exc:
+                if not _is_retryable_genai_error(exc):
+                    raise
+                events["model_fallbacks"] += 1
+                answer, model_used, prompt_tokens, completion_tokens, _ = generate(DUAL_OPTIMIZED_MODEL)
+                fallback_triggered = True
+        else:
+            answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = generate(routed_model)
 
     if span_note and not cached:
         answer = span_note + "\n\n" + answer
@@ -2082,7 +2100,8 @@ def answer_query(
         answer = localized_reply(clean_query, answer)
     if recovering:
         model_used = "local_fallback"
-        routed_model = DUAL_BASELINE_MODEL if mode == "baseline" else DUAL_OPTIMIZED_MODEL
+        routed_model = (DUAL_BASELINE_MODEL if mode == "baseline" or
+                        classify_query_complexity(clean_query)[2] != "single_rule_lookup" else DUAL_OPTIMIZED_MODEL)
         routing_reason = "provider_unavailable"
         fallback_triggered = True
         embed_tokens = completed_embed_tokens
@@ -2242,6 +2261,7 @@ async def run_dual_chat(
         client,
         sleep_fn,
         events=attempts[1], embed_query=paired_embed,
+        flash_health=_flash_health if local_fallback else None,
         dual_race=True, race_id=race_id, document_available=document_available, legs=[dict(x) for x in legs] if legs else None,
     )
     async def run_arm(task):
