@@ -155,6 +155,55 @@ def check_window(conn, state):
                     raise ValueError("policy coverage on " + day)
 
 
+def stay_text(text):
+    """Strip flight endpoints before resolving a stay, keeping the fare and destination."""
+    lower = text.casefold()
+    if len(c._CITY_PATTERN.findall(lower)) < 2 or not re.search(r"\bnights?\b", lower):
+        return text
+    def endpoint(match):
+        before, after = lower[:match.start()], lower[match.end():]
+        if re.search(r"\bfrom\s+$", before) or re.match(r"\s+return\s+flight\b", after):
+            return " "
+        return match.group()
+    return c._CITY_PATTERN.sub(endpoint, lower)
+
+
+def comparison(text):
+    text = text.casefold()
+    cities = list(c._CITY_PATTERN.finditer(text))
+    if len(cities) < 2 or not re.search(r"\b(?:compare|vs|versus|difference between|or)\b", text):
+        return None
+    if len(cities) != 2:
+        raise Clarify("Please compare two cities at a time.")
+    nights = re.findall(r"\b(\d+)\s*(?:hotel )?nights?\b", text)
+    meals = re.findall(r"\b(\d+)\s*(?:meal days?|days? meals?)\b", text)
+    if not nights and not meals:
+        return None
+    if len(nights) > 2 or len(meals) > 2 or (not meals and re.search(r"\bmeals?\b", text)):
+        raise Clarify("Please confirm nights and meal days for each option.")
+    options = []
+    for i, match in enumerate(cities):
+        city, tier = c._location(match.group())
+        options.append(dict(city=city, tier_or_country=tier, transport=0,
+                            hotel_nights=int(nights[min(i, len(nights)-1)]) if nights else 0,
+                            meal_days=int(meals[min(i, len(meals)-1)]) if meals else 0))
+    return options
+
+
+def flight_stay(text):
+    text = text.casefold()
+    fare = re.search(r"\bflight\s*(?:costs?|fare|of|is|:)?\s*(?:₹|inr|rs\.?)?\s*(\d[\d,]*\d|\d)\s*(k)?\b(?!\.\d)", text)
+    if not fare or len(c._CITY_PATTERN.findall(text)) != 1 or not re.search(r"\bnights?\b", text):
+        return None
+    city, tier = c._location(text)
+    amount = int(fare[1].replace(",", "")) * (1000 if fare[2] else 1)
+    qty = quantities(text)
+    if "hotel_nights" not in qty:
+        raise Clarify("How many hotel nights should I include?")
+    return [dict(city=city, tier_or_country=tier, hotel_nights=qty["hotel_nights"],
+                 meal_days=qty.get("meal_days", 0), transport=amount, airfare=True)]
+
+
 def parse_legs(text, prev):
     text = text.casefold()
     old = prev.get("legs")

@@ -127,3 +127,28 @@ def test_dates_and_effective_window(app, monkeypatch):
     assert "exceed" in app.query(app.a, "Actually make it 5 nights")["answer"]
     upload(app, app.original + "\nEffective until: 2026-12-29\n")
     assert app.query(app.b, "Hotel in Mumbai on 30 Dec")["status"] == "policy_missing"
+
+
+@pytest.mark.parametrize("query", [
+    "bhai london jaana hai 4 raat hotel aur 5 din khana ka limit batao, aur bangalore return flight ₹45k hai. total approval kiske paas jayega?",
+    "flight from Bangalore to London 4 raatein hotel aur 5 din khaane, return flight 45k total approval?",
+])
+def test_flight_is_not_a_second_stay(app, query):
+    result = dual(app, query)["optimized"]
+    leg, = result["state"]["legs"]
+    assert (leg["city"], leg["hotel_nights"], leg["meal_days"], leg["transport"]) == ("London", 4, 5, 45000)
+    assert result["state"]["amount"] == 124000
+    for text in ("₹64,000", "₹15,000", "₹45,000", "₹124,000", "Finance", "advance approval"):
+        assert text in result["answer"]
+    assert result["model_used"] == "python_calculator" and len(result["stages"]) == 8
+
+
+def test_stay_comparison_does_not_aggregate(app):
+    result = dual(app, "Compare my reimbursement eligibility if I stay 2 nights in Mumbai vs. 2 nights in Lucknow with 3 meal days each, and show which policy clause applies.")["optimized"]
+    assert result["state"]["amount"] is None and not result["state"].get("legs")
+    assert result["answer"].count("Manager approval") == 2
+    assert result["answer"].count("3 meal days ₹3,600") == 2
+    for text in ("Mumbai / Tier-1", "Lucknow / Tier-2", "₹16,600", "₹11,600", "Difference: ₹5,000"):
+        assert text in result["answer"]
+    assert {r["topic"] for r in result["citations"]} == {"Domestic Travel & Stay", "Approvals & Payout"}
+    assert result["model_used"] == "python_calculator" and len(result["stages"]) == 8

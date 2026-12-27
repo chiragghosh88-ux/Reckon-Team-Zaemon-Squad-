@@ -463,7 +463,23 @@ def _foreign_band(travel, city):
     return "International"
 
 
-def _leg_answer(conn, legs, state, query):
+def _compare_stays(conn, options, state, query):
+    lines, totals, sources = [], [], {}
+    for label, leg in zip("AB", options):
+        option = {}
+        answer, clauses = _leg_answer(conn, [leg], option, query, comparison=True)
+        sources.update({row["topic"]: row for row in clauses})
+        totals.append(option["amount"])
+        tier = "Tier-1" if leg["tier_or_country"] == "Metro" else leg["tier_or_country"]
+        lines.append(f"**Option {label} · {leg['city']} / {tier}**\n{answer}")
+    state.update(intent="compare_stays", active_topic=TRAVEL, amount=None, pending_slot=None,
+                 nights=None, meal_days=None, city=None, city_tier=None)
+    lines.append(f"**Difference: ₹{abs(totals[0]-totals[1]):,}.**")
+    lines.append("Policy clauses: " + ", ".join(sources))
+    return "\n\n".join(lines), list(sources.values())
+
+
+def _leg_answer(conn, legs, state, query, *, comparison=False):
     total, lines, sections = 0, [], {}
     international = False
     for index, leg in enumerate(legs, 1):
@@ -487,13 +503,22 @@ def _leg_answer(conn, legs, state, query):
         hotel = nights * _rule_value(section, rate) if nights else 0
         meals = days * _rule_value(section, r"daily meals ₹([\d,]+)/day") if days else 0
         transport = leg["transport"]
-        if transport:
+        if leg.get("airfare"):
+            if not overseas or "Flights require advance approval" not in section["content"] or "including eligible extras" not in section["content"]:
+                raise ValueError("eligible airfare for " + city)
+        elif transport:
             cap = _rule_value(section, r"transport cap ₹([\d,]+)/leg")
             transport = min(transport, cap)
         subtotal = hotel + meals + transport
         total += subtotal
+        if comparison:
+            lines.append(f"{nights} hotel nights ₹{hotel:,} + {days} meal days ₹{meals:,}")
+            continue
+        kind = "flight" if leg.get("airfare") else "transport"
         lines.append(f"- Leg {index} · {city}: {nights} hotel nights ₹{hotel:,}, {days} meal days ₹{meals:,}, "
-                     f"transport ₹{transport:,} = ₹{subtotal:,}")
+                     f"{kind} ₹{transport:,} = ₹{subtotal:,}")
+        if leg.get("airfare"):
+            lines.append("Flight eligibility: " + re.search(r"Flights require advance approval[^.]*", section["content"])[0] + ".")
     if CROSS_DEPT.search(query) or state.get("cross_department"):
         state["cross_department"] = True
         query += " cross-department"
@@ -1705,10 +1730,14 @@ def answer_query(
                 if not document_available or not current_hashes:
                     raise ValueError("active policy document")
                 itinerary.check_destination(conn, normalized)
+                normalized = itinerary.stay_text(normalized)
                 normalized, resolved = itinerary.prepare(normalized, prev_state, version)
                 itinerary.check_window(conn, resolved)
-                requested = legs or itinerary.parse_legs(normalized, prev_state)
-                if requested:
+                options = None if legs else itinerary.comparison(normalized)
+                requested = None if options else legs or itinerary.flight_stay(normalized) or itinerary.parse_legs(normalized, prev_state)
+                if options:
+                    decision = _compare_stays(conn, options, resolved, normalized)
+                elif requested:
                     if prev_state.get("legs") and not legs and not re.search(r"new trip|start over", normalized, re.I):
                         for key in ("cross_department", "dates"):
                             if prev_state.get(key):
@@ -1950,7 +1979,7 @@ def answer_query(
     # Explicit, standalone math takes precedence over an old trip or a pending question.
     # Always check the guardrail above before executing either calculator.
     try:
-        calculation = None if resolved.get("legs") else _try_python_calculator(normalized, db_path)
+        calculation = None if resolved.get("legs") or resolved.get("intent") == "compare_stays" else _try_python_calculator(normalized, db_path)
     except ValueError:
         calculation = dict(topic=APPROVALS, reason="missing_policy", answer=MISSING, amount=None, sources=[])
     if calculation:
@@ -1967,7 +1996,7 @@ def answer_query(
     intent = new_state["intent"]
     pending = new_state["pending_slot"]
     local = calculation is not None or intent in TRAVEL_INTENTS | _DECISION_INTENTS | {
-        "compare_tiers", "city_list", "commute_bill", "international_rules", "multi_leg",
+        "compare_tiers", "city_list", "commute_bill", "international_rules", "multi_leg", "compare_stays",
     }
     if recovering and not local:
         # Read only the resolved policy section. Never borrow the other arm's response.
