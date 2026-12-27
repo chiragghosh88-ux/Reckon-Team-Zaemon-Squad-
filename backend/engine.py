@@ -55,7 +55,7 @@ try:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
+        LLM_TIMEOUT_MS, FLASH_BUDGET_MS, FLASH_ATTEMPT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -102,7 +102,7 @@ except ImportError:
         LLM_BASE_DELAY_SEC,
         LLM_JITTER_MAX_SEC,
         LLM_MAX_RETRIES,
-        LLM_TIMEOUT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
+        LLM_TIMEOUT_MS, FLASH_BUDGET_MS, FLASH_ATTEMPT_MS, DUAL_HEDGE_MS, DUAL_ATTEMPT_MS, DUAL_BUDGET_MS,
         OPTIMIZED_CONTEXT_PER_1K_TOKENS,
         OPTIMIZED_EMBED_PER_1M,
         OPTIMIZED_FAST_TOP_K,
@@ -1007,7 +1007,7 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
             events["reserve_first"] += 1
         else:
             models.append(RESERVE_FLASH)
-    deadline = time.monotonic() + DUAL_BUDGET_MS / 1000
+    deadline = time.monotonic() + FLASH_BUDGET_MS / 1000
     hedge_at = time.monotonic() + max(0, DUAL_HEDGE_MS) / 1000
     stop = threading.Event()
     completed = queue.Queue()
@@ -1020,9 +1020,8 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
         # A secondary-key switch is not a transient-error retry.
         retry = 0
         while True:
-            # Reserve part of the same deadline for the last route.
-            cutoff = deadline - (min(5.0, DUAL_BUDGET_MS / 3000) if len(models) == 3 and index < 2 else 0)
-            remaining = round((cutoff - time.monotonic()) * 1000)
+            # A preview model may be unavailable on this project. Only use spare time for it.
+            remaining = round((deadline - time.monotonic()) * 1000)
             if stop.is_set() or remaining <= 0:
                 raise TimeoutError("Dual Race generation deadline")
             # Independent timers per model/key slot. Never store keys or skip a
@@ -1036,7 +1035,7 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                 raise RuntimeError("UNAVAILABLE: Flash route cooling down")
             try:
                 counters["generation_attempts"] += 1
-                timeout = DUAL_ATTEMPT_MS
+                timeout = FLASH_ATTEMPT_MS
                 if active is secondary and secondary is not None:
                     # Leave enough time for the server's 10 s deadline on the fresh key.
                     timeout = max(timeout, 10000)

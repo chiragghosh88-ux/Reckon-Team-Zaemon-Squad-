@@ -206,7 +206,7 @@ def test_backup_has_time_even_after_slow_primary():
     def generate(client, model, prompt, system, timeout):
         windows.append(timeout)
         if len(windows) == 1:
-            now[0] += 4
+            now[0] += 11
             raise TimeoutError
         return SimpleNamespace(text="OK")
 
@@ -216,7 +216,7 @@ def test_backup_has_time_even_after_slow_primary():
         answer = engine._generate_with_retry_and_fallback(
             None, config.DUAL_BASELINE_MODEL, "hotel", "policy",
             standard_backup=True, allow_fallback=False, health=health)
-        assert windows == [5000, 5000]
+        assert windows == [12000, 12000]
         assert answer[1] == config.DUAL_BACKUP_MODEL
         assert health.backup_first()
         now[0] += 121
@@ -363,3 +363,22 @@ def test_telugu_meal_days_and_clarification(app):
     assert "ఫైనాన్స్" in result["answer"] and "₹24,300" in result["answer"]
     assert "4 × ₹1,200" in result["answer"]
     assert "Telugu" in engine.language_hint("బ్రాడ్‌బ్యాండ్ పరిమితి ఎంత?")
+
+
+def test_slow_standard_flash_uses_one_metered_call_with_secondary():
+    from types import SimpleNamespace
+    from collections import Counter
+    events = Counter()
+
+    def generate(client, model, prompt, system, timeout):
+        assert model == config.DUAL_BASELINE_MODEL and timeout >= 10000
+        return SimpleNamespace(text="OK", usage_metadata=SimpleNamespace(
+            prompt_token_count=731, candidates_token_count=25))
+
+    assert config.DUAL_HEDGE_MS >= config.FLASH_ATTEMPT_MS
+    with patch.object(engine, "_call_generate_with_timeout", side_effect=generate):
+        result = engine._generate_with_retry_and_fallback(
+            object(), config.DUAL_BASELINE_MODEL, "hotel", "policy", secondary_client=object(),
+            standard_backup=True, allow_fallback=False, health=engine.FlashHealth(), events=events)
+    assert result[2:4] == (731, 25)
+    assert events["generation_attempts"] == 1 and not events["unconfirmed_hedge_usage"]

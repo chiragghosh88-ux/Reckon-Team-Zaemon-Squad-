@@ -69,7 +69,10 @@ LLM_JITTER_MAX_SEC = _env_float("RECKON_LLM_JITTER_MAX_SEC", 0.25)
 LLM_TIMEOUT_MS = _env_int("RECKON_LLM_TIMEOUT_MS", 25000)
 
 # Leave room for two independent Flash calls and bounded backoff on transient outages.
-DUAL_HEDGE_MS = _env_int("RECKON_DUAL_HEDGE_MS", 2000)
+# Avoid speculative billable requests by default. Explicit hedging is still supported.
+FLASH_BUDGET_MS = _env_int("RECKON_FLASH_BUDGET_MS", 25000)
+FLASH_ATTEMPT_MS = _env_int("RECKON_FLASH_ATTEMPT_MS", 12000)
+DUAL_HEDGE_MS = _env_int("RECKON_DUAL_HEDGE_MS", FLASH_BUDGET_MS)
 DUAL_ATTEMPT_MS = _env_int("RECKON_DUAL_ATTEMPT_MS", 5000)
 DUAL_BUDGET_MS = _env_int("RECKON_DUAL_BUDGET_MS", 15000)
 
