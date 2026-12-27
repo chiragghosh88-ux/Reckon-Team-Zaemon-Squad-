@@ -152,3 +152,32 @@ def test_stay_comparison_does_not_aggregate(app):
         assert text in result["answer"]
     assert {r["topic"] for r in result["citations"]} == {"Domestic Travel & Stay", "Approvals & Payout"}
     assert result["model_used"] == "python_calculator" and len(result["stages"]) == 8
+
+
+KOLKATA_VIA_HYDERABAD = ("I'm flying to Kolkata (Tier 1) via Hyderabad for a 2-night stay with "
+                         "3 meal days, return flight ₹11,500. What's my eligible reimbursement?")
+
+
+@pytest.mark.parametrize("cue", ["via", "through", "layover in", "transit via", "stopover in",
+                                 "connecting through", "from", "flight from"])
+def test_transit_airport_is_not_a_stay(cue):
+    text = itinerary.stay_text(KOLKATA_VIA_HYDERABAD.replace("via", cue))
+    leg, = itinerary.flight_stay(text)
+    assert (leg["city"], leg["tier_or_country"]) == ("Kolkata", "Metro")
+    assert (leg["hotel_nights"], leg["meal_days"], leg["transport"]) == (2, 3, 11500)
+
+
+def test_transit_with_own_overnight_stay():
+    text = itinerary.stay_text("via Pune for 1 night, then Delhi for 2 nights")
+    assert [leg["city"] for leg in itinerary.parse_legs(text, {})] == ["Pune", "Delhi"]
+
+
+def test_kolkata_via_hyderabad_dual(app):
+    result = dual(app, KOLKATA_VIA_HYDERABAD)["optimized"]
+    state = result["state"]
+    assert (state["city"], state["city_tier"], state["nights"], state["meal_days"]) == ("Kolkata", "Metro", 2, 3)
+    assert "Please list each city" not in result["answer"]
+    assert len(result["stages"]) == 8
+    stay = dual(app, KOLKATA_VIA_HYDERABAD.replace(", return flight ₹11,500", ""))["optimized"]
+    assert stay["state"]["amount"] == 16600
+    assert "Manager approval" in stay["answer"]

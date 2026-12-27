@@ -158,13 +158,26 @@ def check_window(conn, state):
 def stay_text(text):
     """Strip flight endpoints before resolving a stay, keeping the fare and destination."""
     lower = text.casefold()
-    if len(c._CITY_PATTERN.findall(lower)) < 2 or not re.search(r"\bnights?\b", lower):
+    if not re.search(r"\b(?:nights?|meal days?|stay|hotel|flight)\b", lower):
         return text
+    cities = list(c._CITY_PATTERN.finditer(lower))
+    if len(cities) < 2:
+        return text
+
+    # Remove only the endpoint, leaving the destination's quantities and fare intact.
+    # A second explicit stay ("via Pune for 1 night, then Delhi for 2 nights")
+    # is distinct from a single stay described after a connecting airport.
+    multiple_stays = len(re.findall(r"\d+[- ]+(?:hotel )?nights?\b", lower)) > 1
+
     def endpoint(match):
         before, after = lower[:match.start()], lower[match.end():]
-        if re.search(r"\bfrom\s+$", before) or re.match(r"\s+return\s+flight\b", after):
+        transit = re.search(r"\b(?:from|via|through|(?:layover|stopover|transit)\s+in)\s+$", before)
+        if transit and multiple_stays and re.match(r"\s+(?:for\s+)?\d+[- ]+(?:hotel )?nights?\b", after):
+            return match.group()
+        if transit or re.match(r"\s+return\s+flight\b", after):
             return " "
         return match.group()
+
     return c._CITY_PATTERN.sub(endpoint, lower)
 
 
