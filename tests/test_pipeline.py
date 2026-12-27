@@ -396,3 +396,113 @@ def test_flash_36_minimal_thinking_after_gateway_timeout(app):
         pair = dual(app, "Mumbai hotel limit?")
     assert pair["baseline"]["model_used"] == config.DUAL_BACKUP_MODEL
     assert pair["savings_pct"] is not None
+
+
+def test_telugu_terse_followups_stay_local_and_session_scoped(app):
+    def ask(q, headers=None):
+        return app.query(headers or app.a, q)["answer"]
+    with patch.object(app.models, "generate_content", side_effect=AssertionError):
+        assert "ఏ నగరానికి" in ask("హోటల్ పరిమితి ఎంత?")
+        assert "per night" in ask("Hyderabad hotel limit?", app.b)
+        assert "రాత్రికి ₹6,500" in ask("Hyderabad")
+        assert "మేనేజర్" in ask("3 nights")
+        assert "Total reimbursement" in ask("Change my trip to 2 nights")
+        assert "₹13,000" in ask("తెలుగులో చెప్పండి")
+        assert "₹19,500" in ask("Hyderabad lo 3 ratrulu hotel limit entha?")
+
+
+def test_telugu_english_model_repair_priced_on_both_arms(app):
+    from types import SimpleNamespace
+
+    def model(**kwargs):
+        instruction = kwargs["config"].system_instruction
+        assert "Telugu" in instruction
+        answer = ("నెలకు ₹1,200 వరకు చెల్లిస్తారు." if instruction.startswith("Translate")
+                  else "The monthly cap is ₹1,200.")
+        return SimpleNamespace(text=answer, usage_metadata=SimpleNamespace(
+            prompt_token_count=100, candidates_token_count=15))
+
+    with patch.object(app.models, "generate_content", side_effect=model):
+        pair = dual(app, "నా నెలవారీ బ్రాడ్‌బ్యాండ్ పరిమితి ఎంత?")
+    for arm, rates in [(pair["baseline"], (config.BASELINE_INPUT_PER_1M, config.BASELINE_OUTPUT_PER_1M)),
+                       (pair["optimized"], (config.FAST_INPUT_PER_1M, config.FAST_OUTPUT_PER_1M))]:
+        assert arm["answer"] == "నెలకు ₹1,200 వరకు చెల్లిస్తారు."
+        assert arm["provider_events"]["translation_attempts"] == 1
+        assert (arm["tokens"]["prompt"], arm["tokens"]["completion"]) == (200, 30)
+        assert arm["cost_breakdown_inr"]["stage_07_llm"] == round((200*rates[0]+30*rates[1])/1e6, 8)
+        assert len(arm["stages"]) == 8
+
+
+def test_telugu_outage_messages_and_policy_text(app, monkeypatch):
+    monkeypatch.setattr(engine, "REASONING_MAX_RETRIES", 0)
+    with patch.object(app.models, "generate_content", side_effect=TimeoutError):
+        pair = recovered_dual(app, "నా నెలవారీ బ్రాడ్‌బ్యాండ్ పరిమితి ఎంత?")
+    assert "బేస్‌లైన్" in pair["baseline"]["answer"]
+    for side in ("optimized", "baseline"):
+        answer = pair[side]["answer"]
+        assert "బ్రాడ్‌బ్యాండ్‌కు నెలకు ₹1,200" in answer
+        assert "Ergonomic" not in answer and "Baseline unavailable" not in answer
+    missing = dual(app, "Antarctica hotel limit ఎంత?")["optimized"]
+    assert missing["status"] == "policy_missing"
+    assert "పాలసీ" in missing["answer"] and "antarctica" in missing["answer"].casefold()
+
+
+def test_telugu_translation_does_not_change_amounts():
+    from types import SimpleNamespace
+    from collections import Counter
+    events = Counter()
+    bad = SimpleNamespace(text="నెలకు ₹12,000.", usage_metadata=SimpleNamespace(
+        prompt_token_count=10, candidates_token_count=4))
+    with patch.object(engine, "_call_generate_with_timeout", return_value=bad):
+        answer, inputs, outputs = engine._regional_generation(
+            "Your limit is ₹1,200.", config.DUAL_OPTIMIZED_MODEL, None, events, 55, 7, "Telugu")
+    assert "₹1,200" in answer and "₹12,000" not in answer
+    assert events["translation_unavailable"] == 1 and (inputs, outputs) == (65, 11)
+
+
+@pytest.mark.parametrize("question, city, phrase", [
+    ("ಬೆಂಗಳೂರಿನಲ್ಲಿ ೩ ರಾತ್ರಿ ಹೋಟೆಲ್ ಮತ್ತು ೪ ದಿನ ಊಟದ ಮಿತಿ ಎಷ್ಟು?", "Bengaluru", "ಹಣಕಾಸು"),
+    ("हैदराबाद में ३ रातें होटल और ४ दिन खाना कितना मिलेगा?", "Hyderabad", "वित्त विभाग"),
+])
+def test_regional_stay_and_finance(app, question, city, phrase):
+    arm = app.query(app.a, question)
+    assert arm["state"]["city"] == city
+    assert arm["state"]["amount"] == 24300
+    assert phrase in arm["answer"] and "₹24,300" in arm["answer"]
+    assert "Eligible meals" not in arm["answer"] and "approval" not in arm["answer"]
+    assert arm["tokens"]["prompt"] == 0
+
+
+def test_kannada_followups_and_explicit_hindi_switch(app):
+    ask = lambda q: app.query(app.a, q)["answer"]
+    assert "ನಗರ" in ask("ಹೋಟೆಲ್ ಮಿತಿ ಎಷ್ಟು?")
+    assert "ರಾತ್ರಿಗೆ" in ask("Bengaluru")
+    assert "₹19,500" in ask("3 nights")
+    hindi = ask("कृपया हिंदी में बताओ")
+    assert "मैनेजर" in hindi and "₹19,500" in hindi
+    assert "₹13,000" in ask("2 nights")
+    assert "ವ್ಯವಸ್ಥಾಪಕರ" in ask("ಕನ್ನಡದಲ್ಲಿ ಹೇಳಿ")
+    assert "Total reimbursement" in ask("Change the stay to 4 nights")
+
+
+@pytest.mark.parametrize("question,phrase", [
+    ("ತಿಂಗಳಿಗೆ ಬ್ರಾಡ್‌ಬ್ಯಾಂಡ್ ಮಿತಿ ಎಷ್ಟು?", "ತಿಂಗಳಿಗೆ"),
+    ("ब्रॉडबैंड की मासिक सीमा कितनी है?", "प्रति माह"),
+])
+def test_hindi_kannada_dual_outage(app, monkeypatch, question, phrase):
+    monkeypatch.setattr(engine, "REASONING_MAX_RETRIES", 0)
+    with patch.object(app.models, "generate_content", side_effect=TimeoutError):
+        pair = recovered_dual(app, question)
+    for arm in ("baseline", "optimized"):
+        text = pair[arm]["answer"]
+        assert "₹1,200" in text and phrase in text
+        assert not any(word in text for word in ("Baseline unavailable", "Ergonomic", "Estimate only"))
+
+
+@pytest.mark.parametrize("query,phrase", [
+    ("Bengaluru alli 3 nights hotel eshtu?", "ಮರುಪಾವತಿ"),
+    ("Mumbai hotel 3 nights reply in Hindi", "मैनेजर"),
+])
+def test_requested_script_for_roman_input(app, query, phrase):
+    answer = app.query(app.a, query)["answer"]
+    assert phrase in answer and "₹19,500" in answer

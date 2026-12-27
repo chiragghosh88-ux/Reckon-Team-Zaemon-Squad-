@@ -8,10 +8,10 @@ from html import escape
 from collections import Counter
 import json
 if __package__:
-    from . import policy_store, finops, itinerary
+    from . import policy_store, finops, itinerary, regional
     from .retrieval import close_policy_reader
 else:
-    import policy_store, finops, itinerary
+    import policy_store, finops, itinerary, regional
     from retrieval import close_policy_reader
 import logging
 import subprocess
@@ -335,7 +335,12 @@ def _dual_response(dual, *, dashboard=False):
     baseline = _format_chat_response(dual["baseline"])
     if baseline["model_used"] == "local_fallback" or baseline.get("unavailable"):
         # A local recovery can be useful, but its overhead is not a Flash quote.
-        notice = "Baseline unavailable — comparison skipped"
+        target = regional.requested(dual["query"]) or regional.previous_language(baseline["answer"])
+        notice = regional.pick(target,
+            "बेसलाइन उपलब्ध नहीं है। खर्चों की तुलना नहीं की गई।",
+            "ಬೇಸ್‌ಲೈನ್ ಲಭ್ಯವಿಲ್ಲ. ವೆಚ್ಚಗಳನ್ನು ಹೋಲಿಸಲಾಗಿಲ್ಲ.",
+            "బేస్‌లైన్ అందుబాటులో లేదు. ఖర్చుల పోలిక చేయలేదు."
+        ) if target else "Baseline unavailable — comparison skipped"
         baseline.update(unavailable=True, status="baseline_unavailable",
                         answer=notice + "\n\n" + baseline["answer"],
                         local_cost_inr=baseline.get("total_turn_cost_inr"),
@@ -344,12 +349,15 @@ def _dual_response(dual, *, dashboard=False):
         if projection:
             baseline["outage_projection"] = projection
             diff = projection["estimated_difference_inr"]
-            direction = "less" if diff >= 0 else "more"
-            baseline["answer"] += (
-                f"\n\n**Estimate only · {projection['model']}**  \n"
-                f"Full prompt with the same answer length: ₹{projection['estimated_cost_inr']:.4f}. "
-                f"RECKON cost ₹{projection['reckon_cost_inr']:.4f} (₹{abs(diff):.4f} {direction} than the estimate). "
-                "No estimated savings are added to the ledger.")
+            if target:
+                baseline["answer"] += regional.estimate(target, projection)
+            else:
+                direction = "less" if diff >= 0 else "more"
+                baseline["answer"] += (
+                    f"\n\n**Estimate only · {projection['model']}**  \n"
+                    f"Full prompt with the same answer length: ₹{projection['estimated_cost_inr']:.4f}. "
+                    f"RECKON cost ₹{projection['reckon_cost_inr']:.4f} (₹{abs(diff):.4f} {direction} than the estimate). "
+                    "No estimated savings are added to the ledger.")
         if dashboard:
             # The dashboard treats a present breakdown as a completed comparison arm.
             # Retain the actual overhead in stages and the persisted usage ledger.

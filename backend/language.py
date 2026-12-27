@@ -3,6 +3,11 @@ import re
 from difflib import SequenceMatcher
 import unicodedata
 
+if __package__:
+    from . import regional
+else:
+    import regional
+
 SCOPE = ("I can only help with reimbursement policies for business travel, meals, home offices, "
          "broadband, learning, transit, fitness, approvals and payouts. Please ask about one of these.")
 MISSING = ("The required rate or rule is missing or unclear in the current policy. "
@@ -27,6 +32,10 @@ _POLICY = re.compile(r"\b(?:claim|reimburs\w*|expense\w*|policy|policies|allowan
 def quick_reply(query):
     text = re.sub(r"[.!?,।🙏👋😊]+", " ", query.casefold()).strip()
     text = " ".join(text.split())
+    if text in {"ನಮಸ್ಕಾರ", "ಹಲೋ", "ಹಾಯ್", "ಧನ್ಯವಾದಗಳು"}:
+        return "greeting", ("ಸ್ವಾಗತ!" if text == "ಧನ್ಯವಾದಗಳು" else "ನಮಸ್ಕಾರ! ವೆಚ್ಚ ಮರುಪಾವತಿಯ ಬಗ್ಗೆ ಏನು ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?")
+    if text in {"namaskaram", "నమస్కారం", "నమస్తే", "హాయ్", "హలో", "ధన్యవాదాలు"}:
+        return "greeting", ("స్వాగతం!" if text == "ధన్యవాదాలు" else "నమస్కారం! ఖర్చుల రీయింబర్స్‌మెంట్ గురించి ఏం తెలుసుకోవాలనుకుంటున్నారు?")
     if text and all(_SOCIAL.fullmatch(part) for part in re.split(r"\s+(?:and )?(?=bye\b|thanks\b|hello\b)", text)):
         if text in ("नमस्ते", "नमस्कार"):
             return "greeting", "नमस्ते! खर्च के क्लेम के बारे में क्या जानना चाहेंगे?"
@@ -45,19 +54,23 @@ def quick_reply(query):
 
 
 _TERMS = {
-    "broadband": "ब्रॉडबैंड ব্রডব্যান্ড பிராட்பேண்ட்",
-    "Bengaluru": "बेंगलुरु बैंगलोर বেঙ্গালুরু பெங்களூரு",
+    "Hyderabad": "हैदराबाद हैदराबाद् हैद्राबाद",
+    "Lucknow": "लखनऊ", "Ahmedabad": "अहमदाबाद", "Pune": "पुणे",
+    "months": "महीने महीनों माह", "monthly": "मासिक", "fitness": "फिटनेस", "gym": "जिम",
+    "flight": "उड़ान फ्लाइट", "visa": "वीजा वीज़ा", "learning": "प्रशिक्षण",
+    "broadband": "ब्रॉडबैंड इंटरनेट ব্রডব্যান্ড பிராட்பேண்ட்",
+    "Bengaluru": "बेंगलुरु बैंगलोर बेंगलूरु बैंगलुरु बंगलौर বেঙ্গালুরু பெங்களூரு",
     "foreign": "विदेश विदेशों বিদেশ வெளிநாடு",
     "this": "iska iski iske uska uski इसका इसकी इसके उसका उसकी",
     "cost": "kharcha kharch किराया खर्च खर्चा कीमत कॉस्ट",
     "total": "kul कुल टोटल",
     "approve": "मंजूर अप्रूव",
     "Jaipur": "जयपुर জয়পুর ஜெய்ப்பூர்",
-    "hotel": "होटल हॉटेल হোটেল ஹோட்டல்",
+    "hotel": "होटल हॉटेल होटेल হোটেল ஹோட்டல்",
     "limit": "सीमा लिमिट मर्यादा সীমা வரம்பு",
-    "meals": "khana khaana khane khaane खाने भोजन खाना मील्स খাবার உணவு",
-    "days": "din dino dinon दिन दिवस দিন நாட்கள்",
-    "nights": "raat raatein raaton रात रातें रात्री রাত இரவுகள்",
+    "meals": "khana khaana khane khaane खाने भोजन खाना खाने-पीने मील्स খাবার உணவு",
+    "days": "din dino dinon दिन दिनों दिवस দিন நாட்கள்",
+    "nights": "raat raatein raaton रात रातें रातों रात्रि रात्री রাত இரவுகள்",
     "without meals": "bina khane ke|khana nahi|meals nahi|khana mat jodo|खाना मत जोड़ो|खाने के बिना|बिना भोजन|खाना नहीं",
     "trip": "यात्रा प्रवास ভ্রমণ பயணம்",
     "approval": "मंजूरी स्वीकृति অনুমোদন ஒப்புதல்",
@@ -104,7 +117,9 @@ _TE_WORDS = {
     "meals": "భోజనం భోజనాలు భోజన భోజనానికి ఆహారం", "cost": "ఖర్చు ఖర్చులు ధర",
     "foreign": "విదేశీ విదేశాల్లో అంతర్జాతీయ", "domestic": "దేశీయ",
     "travel": "ప్రయాణం", "approval": "ఆమోదం అనుమతి", "how much": "ఎంత ఎంతవరకు",
-    "broadband": "బ్రాడ్బ్యాండ్", "fitness": "ఫిట్నెస్", "gym": "జిమ్",
+    "broadband": "బ్రాడ్బ్యాండ్ బ్రాడ్బ్యాండ్కు ఇంటర్నెట్", "monthly": "నెలవారీ నెలకు", "months": "నెలలు నెలలకు",
+    "course": "కోర్సు", "learning": "శిక్షణ", "certification": "సర్టిఫికేషన్", "commute": "ప్రయాణపాస్",
+    "flight": "విమానం విమాన", "visa": "వీసా", "reimbursement": "రీయింబర్స్మెంట్", "fitness": "ఫిట్నెస్", "gym": "జిమ్",
     "one": "ఒక ఒకటి", "two": "రెండు", "three": "మూడు", "four": "నాలుగు", "five": "ఐదు",
 }
 _TE_LOOKUP = {word: key for key, group in _TE_WORDS.items() for word in group.split()}
@@ -113,46 +128,63 @@ for name, spelling in _TE_CITIES.items():
         _TE_LOOKUP[spelling.replace("\u200c", "") + suffix] = name
 
 
-def _telugu_reply(answer):
-    for prefix, question in (
-        ("Which city", "మీరు ఏ నగరానికి వెళ్తున్నారు? నగరం లేదా టైర్ చెప్పండి."),
-        ("Which overseas", "మీరు ఏ విదేశీ నగరానికి వెళ్తున్నారు?"),
-        ("How many nights", "హోటల్‌లో ఎన్ని రాత్రులు ఉంటారు?"),
-        ("How many days", "ఎన్ని రోజులకు భోజన భత్యం లెక్కించాలి?"),
-    ):
-        if answer.startswith(prefix):
-            return question
-    answer = re.sub(r"Your (.+) hotel limit is (₹[\d,]+) per night", r"\1 హోటల్ పరిమితి రాత్రికి \2", answer)
-    answer = re.sub(r"Meal limit for (\d+) days? is", r"\1 రోజులకు భోజన పరిమితి", answer)
-    answer = re.sub(r"(₹[\d,]+) to (₹[\d,]+)", r"\1 నుంచి \2 వరకు", answer)
-    answer = re.sub(r"above (₹[\d,]+)", r"\1 దాటితే", answer)
-    answer = re.sub(r"Automatic approval \(auto-approved below (₹[\d,]+)\)", r"స్వయంచాలక ఆమోదం (\1 కంటే తక్కువ)", answer)
-    for source, target in {
-        **_TE_CITIES, "Tier-1 (Metro)": "టైర్-1 (మెట్రో)", "Tier-2": "టైర్-2",
-        "Total reimbursement cap:": "గరిష్ఠ రీయింబర్స్‌మెంట్ మొత్తం",
-        "Manager approval": "మేనేజర్ ఆమోదం అవసరం", "Finance approval": "ఫైనాన్స్ ఆమోదం అవసరం",
-        "full international claim": "మొత్తం విదేశీ ప్రయాణ క్లెయిమ్", "hotel —": "హోటల్ బస —",
-        "Eligible meals are capped at": "భోజన పరిమితి రోజుకు", "/day": "",
-        "Eligible meals": "భోజన భత్యం", "Alcohol is excluded.": "మద్యం ఖర్చులు వర్తించవు.",
-        "(alcohol strictly excluded)": "(మద్యం ఖర్చులు వర్తించవు)",
-        "Flights and visas are separate. Check approval again on the full INR claim.":
-            "విమాన, వీసా ఖర్చులు వేరు. పూర్తి మొత్తానికి ఆమోదాన్ని మళ్లీ తనిఖీ చేయండి.",
-    }.items():
-        answer = answer.replace(source, target)
-    return answer
+_KN_CITIES = {
+    "Hyderabad": "ಹೈದರಾಬಾದ್", "Bengaluru": "ಬೆಂಗಳೂರು", "Chennai": "ಚೆನ್ನೈ",
+    "Mumbai": "ಮುಂಬೈ", "Delhi": "ದೆಹಲಿ", "Kolkata": "ಕೋಲ್ಕತ್ತಾ",
+    "Pune": "ಪುಣೆ", "Ahmedabad": "ಅಹಮದಾಬಾದ್", "Jaipur": "ಜೈಪುರ",
+    "London": "ಲಂಡನ್", "Lucknow": "ಲಖನೌ", "Mysuru": "ಮೈಸೂರು",
+}
+_KN_WORDS = {
+    "Bengaluru": "ಬೆಂಗಳೂರಲ್ಲಿ ಬೆಂಗಳೂರಿನಲ್ಲಿ ಬೆಂಗಳೂರಿಗೆ ಬ್ಯಾಂಗಲೋರ್ ಬೆಂಗಳೂರಿನ",
+    "Hyderabad": "ಹೈದರಾಬಾದಿನಲ್ಲಿ ಹೈದರಾಬಾದಿಗೆ", "Mysuru": "ಮೈಸೂರಿನಲ್ಲಿ ಮೈಸೂರಿಗೆ",
+    "hotel": "ಹೋಟೆಲ್ ಹೋಟೆಲಿನಲ್ಲಿ ಹೋಟೆಲಿನ ಹೋಟೆಲ್ಗೆ ಹೋಟೆಲ್ನಲ್ಲಿ ಹೋಟೆಲು ವಾಸ್ತವ್ಯ",
+    "nights": "ರಾತ್ರಿ ರಾತ್ರಿಗಳು ರಾತ್ರಿಗಳಿಗೆ ರಾತ್ರಿಯ ರಾತ್ರಿಗೆ ರಾತ್ರಿಗಳ ರಾತ್ರಿಯಷ್ಟು",
+    "meals": "ಊಟ ಊಟದ ಊಟಕ್ಕೆ ಆಹಾರ ಆಹಾರದ", "days": "ದಿನ ದಿನಗಳು ದಿನಗಳ ದಿನಕ್ಕೆ ದಿನಗಳಿಗೆ",
+    "limit": "ಮಿತಿ ಮಿತಿಯೇನು ಗರಿಷ್ಠ ಲಿಮಿಟ್", "how much": "ಎಷ್ಟು ಎಷ್ಟಿದೆ ಎಷ್ಟಾಗುತ್ತದೆ ಎಷ್ಟಿರುತ್ತದೆ",
+    "cost": "ವೆಚ್ಚ ಖರ್ಚು ದರ", "total": "ಒಟ್ಟು", "approval": "ಅನುಮೋದನೆ ಅನುಮತಿ ಮಂಜೂರಾತಿ",
+    "broadband": "ಬ್ರಾಡ್ಬ್ಯಾಂಡ್ ಬ್ರಾಡ್ಬ್ಯಾಂಡ್ಗೆ ಇಂಟರ್ನೆಟ್", "monthly": "ತಿಂಗಳಿಗೆ ಮಾಸಿಕ",
+    "months": "ತಿಂಗಳು ತಿಂಗಳ", "fitness": "ಫಿಟ್ನೆಸ್", "gym": "ಜಿಮ್", "learning": "ತರಬೇತಿ",
+    "foreign": "ವಿದೇಶ ವಿದೇಶಿ ವಿದೇಶಕ್ಕೆ ಅಂತರರಾಷ್ಟ್ರೀಯ", "domestic": "ದೇಶೀಯ",
+    "travel": "ಪ್ರಯಾಣ ಪ್ರಯಾಣದ", "flight": "ವಿಮಾನ", "visa": "ವೀಸಾ", "tier": "ಶ್ರೇಣಿ ಟಿಯರ್",
+    "one": "ಒಂದು", "two": "ಎರಡು", "three": "ಮೂರು", "four": "ನಾಲ್ಕು", "five": "ಐದು",
+}
+_KN_LOOKUP = {word: key for key, group in _KN_WORDS.items() for word in group.split()}
+for name, spelling in _KN_CITIES.items():
+    for suffix in ("", "ನಲ್ಲಿ", "ದಲ್ಲಿ", "ಯಲ್ಲಿ", "ಗೆ", "ನ", "ಕ್ಕೆ"):
+        _KN_LOOKUP[spelling + suffix] = name
+
+
+def _normalize_kannada(text):
+    text = re.sub(r"\b(?:kannada(?:dalli)?|heli|helu)\b|ಕನ್ನಡದಲ್ಲಿ|ಹೇಳಿ", " ", text, flags=re.I)
+    text = re.sub(r"\b(?:ratrigalu|raatrigalu|ratri|raatri)\b", "nights", text, flags=re.I)
+    text = re.sub(r"\bdinagalu\b", "days", text, flags=re.I)
+    text = re.sub(r"\b(?:eshtu|estu|eshtide)\b", "how much", text, flags=re.I)
+    text = re.sub(r"(?<=\d)(?=[ಀ-೿])", " ", text)
+    return re.sub(r"[ಀ-೿\u200c\u200d]+",
+                  lambda m: _KN_LOOKUP.get(m[0].replace("\u200c", "").replace("\u200d", ""), m[0]), text)
 
 
 def normalize(query):
     query = re.sub(r"\b(?:int'l|intl|inter[ -]national|in[a-z]{8,13}|fo[a-z]{4,7}|ov[a-z]{5,8}|do[a-z]{5,8})\b",
                    _travel_spelling, query, flags=re.I)
     text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in query)
-    telugu = bool(_TELUGU.search(text))
-    if telugu:
+    target = regional.requested(query)
+    if target == "Kannada":
+        text = _normalize_kannada(text)
+    elif target == "Hindi":
+        text = re.sub(r"\b(?:(?:reply |answer )?in )?hindi\b|हिंदी में|हिन्दी में|कृपया", " ", text, flags=re.I)
+        text = re.sub(r"(?<=\d)(?=[ऀ-ॿ])", " ", text)
+    elif target == "Telugu":
+        text = re.sub(r"\b(?:(?:reply |answer )?in )?(?:telugu|telgu)\s*(?:lo)?\b|తెలుగులో|చెప్పండి|చెప్పు", " ", text, flags=re.I)
+        text = re.sub(r"\b(?:raatrulu|ratrulu|rathrulu)\b", "nights", text, flags=re.I)
+        text = re.sub(r"\brojulu\b", "days", text, flags=re.I)
+        text = re.sub(r"\bbhojanam\b", "meals", text, flags=re.I)
+        text = re.sub(r"\b(?:entha|enta)\b", "how much", text, flags=re.I)
         text = re.sub(r"(?<=\d)(?=[\u0c00-\u0c7f])", " ", text)
         text = re.sub(r"[\u0c00-\u0c7f\u200c\u200d]+",
                       lambda m: _TE_LOOKUP.get(m[0].replace("\u200c", "").replace("\u200d", ""), m[0]), text)
         text = re.sub(r"\bhotel(?:\s+hotel)+\b", "hotel", text)
-    if not telugu and not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
+    if not target and not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
         return text, False
     text = re.sub(r"\bdo\s+(?=raat|din)", "two ", text, flags=re.I)
     text = re.sub(r"(?:kaun|कौन)\s+(?:approve|अप्रूव|मंजूर)\s*(?:karega|करेगा)?", "who approves this", text, flags=re.I)
@@ -164,10 +196,10 @@ def normalize(query):
 
 
 def language_hint(query):
-    if _TELUGU.search(query):
-        return "Reply in Telugu script. Preserve exact INR amounts and distinguish domestic from overseas travel."
-    if re.search(r"[ऀ-ॿ]", query):
-        return "Reply in Hindi using Devanagari, preserving the exact INR amounts."
+    target = regional.requested(query)
+    if target:
+        return (f"Write every sentence and heading in {target} script only, even if the source or prior "
+                "answer is English. Preserve exact INR amounts and distinguish domestic from overseas travel.")
     if re.search(r"[ঀ-৿]", query):
         return "Reply in Bengali."
     if re.search(r"[஀-௿]", query):
@@ -177,40 +209,43 @@ def language_hint(query):
 
 def localized_reply(query, answer):
     """Localize deterministic replies without changing any policy numbers."""
-    if _TELUGU.search(query):
-        return _telugu_reply(answer)
-    hindi = bool(re.search(r"[ऀ-ॿ]", query))
+    target = regional.requested(query)
+    if target:
+        if MISSING in answer:
+            return regional.notice(target, "missing_policy")
+        answer = regional.render(target, answer)
+        cities = {"Telugu": _TE_CITIES, "Kannada": _KN_CITIES}.get(target, {})
+        for name, local in cities.items():
+            answer = answer.replace(name, local)
+        return answer
     for script, prefix in [(r"[ঀ-৿]", "নীতি অনুযায়ী"), (r"[஀-௿]", "கொள்கையின்படி")]:
         if re.search(script, query):
             return f"{prefix} · {answer}"
     questions = {
-        "Which city": ("आप किस शहर जा रहे हैं? शहर या Tier 1 / Tier 2 बताइए।",
-                       "Aap kis shehar ja rahe hain? City ya Tier 1 / Tier 2 bataiye."),
-        "Which overseas": ("आप किस विदेशी शहर जा रहे हैं?", "Aap kis foreign city mein ja rahe hain?"),
-        "How many nights": ("आप होटल में कितनी रातें रुकेंगे?", "Aap hotel mein kitni raat rukenge?"),
-        "How many days": ("खाने का भत्ता कितने दिनों के लिए जोड़ूँ?", "Khane ka allowance kitne din ka jodun?"),
-        "What is the claim": ("क्लेम कितने रुपये का है?", "Claim kitne rupaye ka hai?"),
+        "Which city": "Aap kis shehar ja rahe hain? City ya Tier 1 / Tier 2 bataiye.",
+        "Which overseas": "Aap kis foreign city mein ja rahe hain?",
+        "How many nights": "Aap hotel mein kitni raat rukenge?",
+        "How many days": "Khane ka allowance kitne din ka jodun?",
+        "What is the claim": "Claim kitne rupaye ka hai?",
     }
-    for lead, options in questions.items():
+    for lead, question in questions.items():
         if answer.startswith(lead):
-            return options[0 if hindi else 1]
+            return question
     match = re.fullmatch(r"\*\*Your (.+) hotel limit is (₹[\d,]+) per night\.\*\*", answer)
     if match:
         city, cap = match.groups()
-        if hindi:
-            return f"**{city} में होटल की अधिकतम सीमा {cap} प्रति रात है।**"
         return f"**{city} mein hotel ki limit {cap} per night hai.**"
     if "Total reimbursement cap:" in answer or "Meal limit for" in answer or "approval" in answer or "Eligible meals" in answer:
-        for original, hi, roman in (
-            ("Total reimbursement cap:", "कुल प्रतिपूर्ति सीमा", "Kul reimbursement limit"),
-            ("Meal limit for", "खाने का भत्ता", "Meal allowance"),
-            ("days is", "दिन के लिए", "din ke liye"), ("day is", "दिन के लिए", "din ke liye"),
-            ("Eligible meals are capped at", "खाने की अधिकतम सीमा", "Khane ki limit"),
-            ("Eligible meals", "खाने का भत्ता", "Khane ka allowance"),
-            ("Alcohol is excluded.", "शराब शामिल नहीं है।", "Alcohol cover nahi hota."),
-            ("Manager approval", "मैनेजर की मंज़ूरी चाहिए", "Manager ki approval chahiye"),
-            ("Finance approval", "फ़ाइनेंस की मंज़ूरी चाहिए", "Finance ki approval chahiye"),
+        for original, roman in (
+            ("Total reimbursement cap:", "Kul reimbursement limit"),
+            ("Meal limit for", "Meal allowance"),
+            ("days is", "din ke liye"), ("day is", "din ke liye"),
+            ("Eligible meals are capped at", "Khane ki limit"),
+            ("Eligible meals", "Khane ka allowance"),
+            ("Alcohol is excluded.", "Alcohol cover nahi hota."),
+            ("Manager approval", "Manager ki approval chahiye"),
+            ("Finance approval", "Finance ki approval chahiye"),
         ):
-            answer = answer.replace(original, hi if hindi else roman)
+            answer = answer.replace(original, roman)
         return answer
-    return ("नीति के अनुसार · " if hindi else "Policy ke hisaab se · ") + answer
+    return "Policy ke hisaab se · " + answer
