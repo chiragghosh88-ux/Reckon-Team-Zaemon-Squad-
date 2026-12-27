@@ -870,7 +870,13 @@ def _call_generate_with_timeout(
             # defaults to minimal and other standalone models may not support this.
             thinking_config=(types.ThinkingConfig(thinking_level="LOW")
                              if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL) else None),
-            http_options=types.HttpOptions(timeout=server_timeout_ms),
+            # The Flash coordinator owns retries. SDK backoff can otherwise
+            # consume the entire client timeout before we see the first 429.
+            http_options=types.HttpOptions(
+                timeout=server_timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1)
+                if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL) else None,
+            ),
         ),
     )
     try:
@@ -932,14 +938,20 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
     def attempt(index, counters):
         target = models[index]
         active = client
-        for retry in range(2 + retries):
+        # A secondary-key switch is not a transient-error retry.
+        retry = 0
+        while True:
             remaining = round((deadline - time.monotonic()) * 1000)
             if stop.is_set() or remaining <= 0:
                 raise TimeoutError("Dual Race generation deadline")
             try:
                 counters["generation_attempts"] += 1
+                timeout = DUAL_ATTEMPT_MS
+                if active is secondary and secondary is not None:
+                    # Leave enough time for the server's 10 s deadline on the fresh key.
+                    timeout = max(timeout, 10000)
                 response = _call_generate_with_timeout(
-                    active, target, prompt, system, min(DUAL_ATTEMPT_MS, remaining))
+                    active, target, prompt, system, min(timeout, remaining))
                 return _read_generation(response, prompt, system, counters)
             except Exception as exc:
                 _record_provider_error(counters, exc)
@@ -948,11 +960,13 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                 if _is_quota_429_error(exc):
                     if secondary is None or active is secondary:
                         raise
+                    sleep_fn(min(0.25, delay, max(0, deadline-time.monotonic())))
                     active = secondary
                     counters["secondary_switches"] += 1
                 elif index and retry < retries and _is_retryable_genai_error(exc):
                     counters["retries"] += 1
                     sleep_fn(min(delay * 2**retry, max(0, deadline - time.monotonic())))
+                    retry += 1
                 else:
                     raise
 
@@ -1594,6 +1608,7 @@ def answer_query(
     # Security guardrail runs before any embedding or LLM call
     blocked, guard_reason, guard_answer = check_security_guardrail(clean_query)
     quick = quick_reply(clean_query)
+    span_note = None
     missing = None
     if not blocked and quick and quick[1].startswith(MISSING):
         missing = re.sub(r"[₹$\d,]+", "", clean_query[:90])
@@ -1609,9 +1624,10 @@ def answer_query(
             resolved = dict.fromkeys(STATE_COLUMNS)
             resolved["policy_version"] = version
             try:
-                normalized, resolved = itinerary.prepare(normalized, prev_state, version)
                 if not document_available or not current_hashes:
                     raise ValueError("active policy document")
+                itinerary.check_destination(conn, normalized)
+                normalized, resolved = itinerary.prepare(normalized, prev_state, version)
                 itinerary.check_window(conn, resolved)
                 requested = legs or itinerary.parse_legs(normalized, prev_state)
                 if requested:
@@ -1629,6 +1645,11 @@ def answer_query(
                     if resolved["active_topic"]:
                         _section(conn, resolved["active_topic"])
                     decision = _validate_rates(conn, normalized, resolved)
+                    if itinerary.trip_span(resolved) and resolved["intent"] in TRAVEL_INTENTS:
+                        travel = _section(conn, resolved["active_topic"])
+                        daily = _rule_value(travel, r"daily meals ₹([\d,]+)/day")
+                        span_note = (itinerary.span_text(resolved) +
+                                     f" Eligible meals: ₹{daily:,} per eligible day, independent of hotel nights.")
                     if resolved["intent"] in ("calculate_trip_limit", "hotel_total") and not resolved["pending_slot"]:
                         _decision_parts(conn, 0, normalized, "foreign_approval" if resolved["active_topic"] == INTERNATIONAL else None)
                     if resolved.get("dates") and not normalized.strip(" ?."):
@@ -1640,6 +1661,11 @@ def answer_query(
                 if missing.startswith(("city/tier", "destination", "unsupported city tier")):
                     resolved.update(city=None, city_tier=None, pending_slot="city_tier")
                 quick = ("missing_policy", f"Missing policy: {missing}. {MISSING}")
+                if isinstance(exc, itinerary.MissingTravelRule):
+                    resolved = dict.fromkeys(STATE_COLUMNS)
+                    resolved["policy_version"] = version
+                elif itinerary.trip_span(resolved):
+                    quick = ("missing_policy", itinerary.span_text(resolved) + "\n" + quick[1])
             if mode == "baseline" and not recovering:
                 prior_history = [(r["role"], r["content"]) for r in conn.execute(
                     "SELECT role, content FROM chat_history WHERE session_id = ? ORDER BY id",
@@ -1747,6 +1773,9 @@ def answer_query(
             ids = {row["section_id"] for row in required}
             chunks = (required + [row for row in chunks if row["section_id"] not in ids])[:BASELINE_TOP_K]
         sys_prompt, user_prompt = _build_baseline_prompt(normalized, prior_history, chunks)
+        if itinerary.trip_span(new_state):
+            user_prompt += "\n" + itinerary.span_text(new_state)
+            sys_prompt += " Report the dates and inclusive span. Do not assume every day qualifies for meals."
         if international and not new_state.get("legs"):
             sys_prompt += "\nUse only international travel rates. Earlier domestic cities and rates do not apply."
             if new_state["pending_slot"] == "city":
@@ -1966,6 +1995,8 @@ def answer_query(
             )
         )
 
+    if span_note and not cached:
+        answer = span_note + "\n\n" + answer
     if bilingual and local:
         answer = localized_reply(clean_query, answer)
     if recovering:

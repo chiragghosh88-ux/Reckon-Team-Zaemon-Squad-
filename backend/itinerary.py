@@ -26,7 +26,9 @@ def today():
 def dates(query, reference=None):
     ref = reference or today()
     values = []
-    for token in DATES.findall(query.lower()):
+    previous = None
+    for match in DATES.finditer(query):
+        token = match.group().lower()
         try:
             if token in ("today", "tomorrow", "yesterday"):
                 value = ref + timedelta(days={"today": 0, "tomorrow": 1, "yesterday": -1}[token])
@@ -41,7 +43,14 @@ def dates(query, reference=None):
                              MONTHS.index(month[:3]) + 1, int(day))
         except ValueError:
             raise Clarify("Please provide a valid calendar date.") from None
-        values.append(value.isoformat())
+        # In "today, 27th December" the explicit date labels the same endpoint.
+        if (previous and previous.group().lower() in {"today", "tomorrow", "yesterday"}
+                and query[previous.end():match.start()].strip() in {",", "(", ""}
+                and token not in {"today", "tomorrow", "yesterday"}):
+            values[-1] = value.isoformat()
+        else:
+            values.append(value.isoformat())
+        previous = match
     return values
 
 
@@ -49,7 +58,8 @@ def prepare(query, prev, version):
     values = dates(query)
     clean = DATES.sub(" ", query).strip()
     clean = re.sub(r"\b(?:excluding meals|room only)\b", "without meals", clean, flags=re.I)
-    state = c.resolve_turn({} if prev.get("legs") else prev, clean, version)
+    fresh = len(values) == 2 and re.search(r"\b(?:starting|departing|new trip)\b", clean, re.I)
+    state = c.resolve_turn({} if fresh or prev.get("legs") else prev, clean, version)
     if not values and prev.get("dates") and state["intent"] in c.TRAVEL_INTENTS and not re.search(
             r"new trip|start over|separate question", clean, re.I):
         values = prev["dates"]
@@ -58,7 +68,7 @@ def prepare(query, prev, version):
     if len(values) == 2 and values[0] > values[1]:
         raise Clarify("Please give a checkout date after the arrival date.")
     if len(values) == 2 and (state["intent"] in c.TRAVEL_INTENTS or "trip" in clean.lower()):
-        span = (date.fromisoformat(values[1]) - date.fromisoformat(values[0])).days
+        span = trip_span(state)["nights"]
         if not state.get("legs"):
             if state["nights"] is None and span and state["intent"] != "meal_limit":
                 state["nights"] = span
@@ -68,6 +78,63 @@ def prepare(query, prev, version):
             if (state["nights"] or 0) > span or (state["meal_days"] or 0) > span+1:
                 raise Clarify("The nights or meal days exceed the travel dates. Please confirm the counts.")
     return clean, state
+
+
+def trip_span(state):
+    values = state.get("dates", [])
+    if len(values) != 2:
+        return None
+    start, end = values
+    nights = (date.fromisoformat(end) - date.fromisoformat(start)).days
+    return dict(start_date=start, end_date=end, nights=nights, days=nights+1)
+
+
+def span_text(state):
+    span = trip_span(state)
+    if not span:
+        return ""
+    return ("start_date: {start_date} · end_date: {end_date}\n"
+            "Trip span: {nights} nights / {days} days inclusive.").format(**span)
+
+
+# Extract explicit destinations before merging a previous city or classifying a tier.
+_PLACE = re.compile(
+    r"\b(?:to|in|visiting|destination(?: is|:)?|hotel (?:limit|cap|rate) for)\s+"
+    r"([a-z][a-z'’-]*(?:\s+[a-z][a-z'’-]*){0,4}?)"
+    r"(?=\s*(?:$|[(),.?!;:]|\d|\b(?:with|for|by|via|from|on|and|using|today|tomorrow|"
+    r"hotel|trip|stay|instead|returning|starting|next|during|this|at)\b))", re.I)
+_SPECIAL = re.compile(
+    r"\b(?:(?:private |chartered )?(?:helicopter|chopper|seaplane|air ambulance|private jet|"
+    r"yacht|snowmobile|hovercraft|air taxi|water taxi|charter flight)(?: charter| rental)?|"
+    r"charter(?:ed)? (?:jet|plane|boat)|[a-z]+ charter)\b", re.I)
+
+
+class MissingTravelRule(ValueError):
+    pass
+
+
+def check_destination(conn, text):
+    text = DATES.sub(" ", text)
+    mode = _SPECIAL.search(text)
+    if not mode and not re.search(
+            r"\b(?:hotel|nightly|nights?|meals?|trip|travel\w*|stay|destination|city|expense\w*|"
+            r"reimburs\w*|per[- ]diem|flight|lodging|business visit)\b", text, re.I):
+        return
+    missing = []
+    for match in _PLACE.finditer(text):
+        place = match[1].strip()
+        if c._location(place.casefold())[1] or re.search(
+                r"\b(?:my|your|the|an?|it|this|that|those|tier|metro|hotel|meals?|travel|days?|"
+                r"nights?|india|domestic|international|foreign|approval|business|stay|one|two|"
+                r"three|four|five|six|seven|eight|nine|ten|inr|usd|change|claim|pay|submit)\b", place, re.I):
+            continue
+        missing.append(place)
+    if mode:
+        term = mode.group().lower()
+        if not conn.execute("SELECT 1 FROM chunks WHERE instr(lower(content), ?)", (term,)).fetchone():
+            missing.append(term)
+    if missing:
+        raise MissingTravelRule(" / ".join(dict.fromkeys(missing)))
 
 
 def check_window(conn, state):

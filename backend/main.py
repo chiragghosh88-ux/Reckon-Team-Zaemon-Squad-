@@ -8,10 +8,10 @@ from html import escape
 from collections import Counter
 import json
 if __package__:
-    from . import policy_store, finops
+    from . import policy_store, finops, itinerary
     from .retrieval import close_policy_reader
 else:
-    import policy_store, finops
+    import policy_store, finops, itinerary
     from retrieval import close_policy_reader
 import logging
 import subprocess
@@ -187,6 +187,7 @@ def _format_chat_response(result: dict[str, Any]) -> dict[str, Any]:
         "stages": finops.records(result),
         "citations": citations,
         "state": result["session_state"],
+        "trip_span": itinerary.trip_span(result["session_state"]),
         "model_used": result["model_used"],
         "routed_model": result.get("routed_model", result["model_used"]),
         "cache_hit": result["cache_hit"],
@@ -302,7 +303,7 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
         _raise_http_for_engine_error(exc)
         raise
 
-    return _dual_response(dual)
+    return _dual_response(dual, dashboard=req.stream)
 
 
 async def _stream_dual(args):
@@ -318,7 +319,7 @@ async def _stream_dual(args):
         await asyncio.wait((first, task), return_when=asyncio.FIRST_COMPLETED)
         if first.done() and not task.done():
             yield json.dumps({"partial": _format_chat_response(first.result())}) + "\n"
-        yield json.dumps(_dual_response(await task)) + "\n"
+        yield json.dumps(_dual_response(await task, dashboard=True)) + "\n"
     except Exception as exc:
         logger.warning("Dual stream failed (%s)", type(exc).__name__)
         yield json.dumps({"error": "Comparison interrupted. Please retry."}) + "\n"
@@ -329,12 +330,24 @@ async def _stream_dual(args):
                 await task
 
 
-def _dual_response(dual):
+def _dual_response(dual, *, dashboard=False):
     finops.validate_pair(dual)
+    baseline = _format_chat_response(dual["baseline"])
+    if baseline["model_used"] == "local_fallback" or baseline.get("unavailable"):
+        # A local recovery can be useful, but its overhead is not a Flash quote.
+        notice = "Baseline unavailable — comparison skipped"
+        baseline.update(unavailable=True, status="baseline_unavailable",
+                        answer=notice + "\n\n" + baseline["answer"],
+                        local_cost_inr=baseline.get("total_turn_cost_inr"),
+                        total_turn_cost_inr=None, savings_pct=None)
+        if dashboard:
+            # The dashboard treats a present breakdown as a completed comparison arm.
+            # Retain the actual overhead in stages and the persisted usage ledger.
+            baseline["cost_breakdown_inr"] = None
     return {
         "query": dual["query"],
         "session_id": dual["session_id"],
-        "baseline": _format_chat_response(dual["baseline"]),
+        "baseline": baseline,
         "optimized": _format_chat_response(dual["optimized"]),
         "delta_inr": dual["delta_inr"], "savings_inr": dual["delta_inr"],
         "delta_latency_ms": dual["delta_latency_ms"],
