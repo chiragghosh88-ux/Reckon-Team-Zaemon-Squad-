@@ -836,10 +836,27 @@ def _is_retryable_genai_error(exc: Exception) -> bool:
     )
 
 
-def _record_provider_error(events: Counter, exc: Exception) -> None:
+def _record_provider_error(events: Counter, exc: Exception) -> int:
+    """Return a short route cooldown. Never send raw provider details to the dashboard."""
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     if _is_quota_429_error(exc):
         events["429"] += 1
+        detail = str(exc).lower()
+        if re.search(r"free[ _-]?tier", detail):
+            events["quota_free_tier"] += 1
+        zero = bool(re.search(r"limit:\s*0\b", detail))
+        daily = bool(re.search(r"per\s*day|daily", detail))
+        if zero:
+            events["quota_zero"] += 1
+        if daily:
+            events["quota_daily"] += 1
+        if re.search(r"per\s*minute", detail):
+            events["quota_minute"] += 1
+        if zero or daily:
+            return 60
+        retry = re.search(r"retry in (\d+(?:\.\d+)?)s", detail)
+        if retry:
+            return math.ceil(min(60, float(retry.group(1))))
     elif code in (503, 504):
         events[str(code)] += 1
     elif _is_retryable_genai_error(exc):
@@ -847,6 +864,9 @@ def _record_provider_error(events: Counter, exc: Exception) -> None:
         events["503" if "503" in msg or "UNAVAILABLE" in msg else "timeout"] += 1
     else:
         events["other_errors"] += 1
+        if code in (400, 403, 404):
+            events[f"provider_{code}"] += 1
+    return 0
 
 
 def _call_generate_with_timeout(
@@ -891,6 +911,15 @@ class FlashHealth:
         self._lock = threading.Lock()
         self._until = 0.0
         self._reserve_until = 0.0
+        self._blocked = {}
+
+    def pause(self, route, seconds):
+        with self._lock:
+            self._blocked[route] = time.monotonic() + seconds
+
+    def paused(self, route):
+        with self._lock:
+            return self._blocked.get(route, 0) > time.monotonic()
 
     def reserve_first(self):
         with self._lock:
@@ -971,6 +1000,15 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
             remaining = round((cutoff - time.monotonic()) * 1000)
             if stop.is_set() or remaining <= 0:
                 raise TimeoutError("Dual Race generation deadline")
+            # Independent timers per model/key slot. Never store keys or skip a
+            # healthy backup because the primary has exhausted its allocation.
+            route = (target, active is secondary)
+            if health and health.paused(route):
+                counters["cooldown_skips"] += 1
+                if secondary is not None and active is not secondary:
+                    active = secondary
+                    continue
+                raise RuntimeError("UNAVAILABLE: Flash route cooling down")
             try:
                 counters["generation_attempts"] += 1
                 timeout = DUAL_ATTEMPT_MS
@@ -981,13 +1019,18 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                     active, target, prompt, system, min(timeout, remaining))
                 return _read_generation(response, prompt, system, counters)
             except Exception as exc:
-                _record_provider_error(counters, exc)
+                cooldown = _record_provider_error(counters, exc)
+                if health and cooldown:
+                    health.pause(route, cooldown)
+                if health and target == RESERVE_FLASH and getattr(exc, "code", None) == 404:
+                    health.pause(route, 120)
                 if stop.is_set():
                     raise
-                if _is_quota_429_error(exc):
+                if _is_quota_429_error(exc) or (target == RESERVE_FLASH and getattr(exc, "code", None) in (403, 404)):
                     if secondary is None or active is secondary:
                         raise
-                    sleep_fn(min(0.25, delay, max(0, deadline-time.monotonic())))
+                    if not cooldown and _is_quota_429_error(exc):
+                        sleep_fn(min(0.25, delay, max(0, deadline-time.monotonic())))
                     active = secondary
                     counters["secondary_switches"] += 1
                 elif index == 1 and retry < retries and _is_retryable_genai_error(exc):

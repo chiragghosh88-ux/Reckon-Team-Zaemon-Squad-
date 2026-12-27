@@ -151,3 +151,38 @@ def test_first_three_failures_do_not_poison_later_comparisons(app, monkeypatch):
     assert ds["net_saved_inr"] == good["delta_inr"]
     for side in ("baseline", "optimized"):
         assert ds[side+"_ledger"]["total_cost_inr"] == good[side]["total_turn_cost_inr"]
+
+
+def test_quota_pause_is_per_key_recovers_and_does_not_leak_provider_messages(monkeypatch):
+    primary, secondary = object(), object()
+    health = engine.FlashHealth()
+    calls = []
+
+    def serve(client, *args):
+        calls.append(client)
+        if client is primary and len(calls) == 1:
+            raise RuntimeError("429 FreeTier RequestsPerDay limit: 0, arbitrary private data")
+        return SimpleNamespace(text="OK", usage_metadata=SimpleNamespace(
+            prompt_token_count=100, candidates_token_count=12))
+
+    monkeypatch.setattr(engine, "_call_generate_with_timeout", serve)
+    events = engine.Counter()
+    with patch.object(engine.time, "monotonic", return_value=10) as clock:
+        for now in (10, 15, 71):
+            clock.return_value = now
+            result = engine._generate_with_retry_and_fallback(
+                primary, config.DUAL_BASELINE_MODEL, "hotel", "policy", secondary_client=secondary,
+                health=health, standard_backup=True, allow_fallback=False, events=events)
+            assert result[1] == config.DUAL_BASELINE_MODEL
+    assert calls == [primary, secondary, secondary, primary]
+    assert events["quota_daily"] == events["quota_zero"] == events["quota_free_tier"] == 1
+    assert events["cooldown_skips"] == 1
+    assert "private" not in str(events)
+
+
+def test_quota_retry_after_is_bounded_and_transient_failures_stay_retryable():
+    events = engine.Counter()
+    assert engine._record_provider_error(events, RuntimeError("429 RequestsPerMinute retry in 7.4s")) == 8
+    assert events["quota_minute"] == 1
+    assert engine._record_provider_error(events, RuntimeError("429 retry in 200s")) == 60
+    assert engine._record_provider_error(events, RuntimeError("503 UNAVAILABLE")) == 0
