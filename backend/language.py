@@ -90,11 +90,69 @@ def _travel_spelling(match):
     return match[0]
 
 
+_TELUGU = re.compile(r"[\u0c00-\u0c7f]")
+_TE_CITIES = {
+    "Hyderabad": "హైదరాబాద్", "Bengaluru": "బెంగళూరు", "Chennai": "చెన్నై",
+    "Mumbai": "ముంబై", "Delhi": "ఢిల్లీ", "Kolkata": "కోల్‌కతా",
+    "Pune": "పుణె", "Ahmedabad": "అహ్మదాబాద్", "Jaipur": "జైపూర్",
+    "London": "లండన్", "Lucknow": "లక్నో",
+}
+_TE_WORDS = {
+    "Hyderabad": "హైదరాబాదు హైదరాబాదులో హైదరాబాద్లో", "Bengaluru": "బెంగుళూరు",
+    "hotel": "హోటల్ హోటలు హోటల్లో బస బసకు బసకి", "limit": "పరిమితి గరిష్ఠంగా గరిష్టంగా లిమిట్",
+    "nights": "రాత్రి రాత్రులు రాత్రులకు రాత్రుల రాత్రులకి", "days": "రోజు రోజులు రోజులకు రోజుల",
+    "meals": "భోజనం భోజనాలు భోజన భోజనానికి ఆహారం", "cost": "ఖర్చు ఖర్చులు ధర",
+    "foreign": "విదేశీ విదేశాల్లో అంతర్జాతీయ", "domestic": "దేశీయ",
+    "travel": "ప్రయాణం", "approval": "ఆమోదం అనుమతి", "how much": "ఎంత ఎంతవరకు",
+    "broadband": "బ్రాడ్బ్యాండ్", "fitness": "ఫిట్నెస్", "gym": "జిమ్",
+    "one": "ఒక ఒకటి", "two": "రెండు", "three": "మూడు", "four": "నాలుగు", "five": "ఐదు",
+}
+_TE_LOOKUP = {word: key for key, group in _TE_WORDS.items() for word in group.split()}
+for name, spelling in _TE_CITIES.items():
+    for suffix in ("", "లో", "కు", "కి"):
+        _TE_LOOKUP[spelling.replace("\u200c", "") + suffix] = name
+
+
+def _telugu_reply(answer):
+    for prefix, question in (
+        ("Which city", "మీరు ఏ నగరానికి వెళ్తున్నారు? నగరం లేదా టైర్ చెప్పండి."),
+        ("Which overseas", "మీరు ఏ విదేశీ నగరానికి వెళ్తున్నారు?"),
+        ("How many nights", "హోటల్‌లో ఎన్ని రాత్రులు ఉంటారు?"),
+        ("How many days", "ఎన్ని రోజులకు భోజన భత్యం లెక్కించాలి?"),
+    ):
+        if answer.startswith(prefix):
+            return question
+    answer = re.sub(r"Your (.+) hotel limit is (₹[\d,]+) per night", r"\1 హోటల్ పరిమితి రాత్రికి \2", answer)
+    answer = re.sub(r"Meal limit for (\d+) days? is", r"\1 రోజులకు భోజన పరిమితి", answer)
+    answer = re.sub(r"(₹[\d,]+) to (₹[\d,]+)", r"\1 నుంచి \2 వరకు", answer)
+    answer = re.sub(r"above (₹[\d,]+)", r"\1 దాటితే", answer)
+    answer = re.sub(r"Automatic approval \(auto-approved below (₹[\d,]+)\)", r"స్వయంచాలక ఆమోదం (\1 కంటే తక్కువ)", answer)
+    for source, target in {
+        **_TE_CITIES, "Tier-1 (Metro)": "టైర్-1 (మెట్రో)", "Tier-2": "టైర్-2",
+        "Total reimbursement cap:": "గరిష్ఠ రీయింబర్స్‌మెంట్ మొత్తం",
+        "Manager approval": "మేనేజర్ ఆమోదం అవసరం", "Finance approval": "ఫైనాన్స్ ఆమోదం అవసరం",
+        "full international claim": "మొత్తం విదేశీ ప్రయాణ క్లెయిమ్", "hotel —": "హోటల్ బస —",
+        "Eligible meals are capped at": "భోజన పరిమితి రోజుకు", "/day": "",
+        "Eligible meals": "భోజన భత్యం", "Alcohol is excluded.": "మద్యం ఖర్చులు వర్తించవు.",
+        "(alcohol strictly excluded)": "(మద్యం ఖర్చులు వర్తించవు)",
+        "Flights and visas are separate. Check approval again on the full INR claim.":
+            "విమాన, వీసా ఖర్చులు వేరు. పూర్తి మొత్తానికి ఆమోదాన్ని మళ్లీ తనిఖీ చేయండి.",
+    }.items():
+        answer = answer.replace(source, target)
+    return answer
+
+
 def normalize(query):
     query = re.sub(r"\b(?:int'l|intl|inter[ -]national|in[a-z]{8,13}|fo[a-z]{4,7}|ov[a-z]{5,8}|do[a-z]{5,8})\b",
                    _travel_spelling, query, flags=re.I)
     text = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in query)
-    if not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
+    telugu = bool(_TELUGU.search(text))
+    if telugu:
+        text = re.sub(r"(?<=\d)(?=[\u0c00-\u0c7f])", " ", text)
+        text = re.sub(r"[\u0c00-\u0c7f\u200c\u200d]+",
+                      lambda m: _TE_LOOKUP.get(m[0].replace("\u200c", "").replace("\u200d", ""), m[0]), text)
+        text = re.sub(r"\bhotel(?:\s+hotel)+\b", "hotel", text)
+    if not telugu and not _PATTERN.search(text) and not re.search(r"\b(?:hai|mein|chahiye|batao|kya|hoga|hogi|milega|bata|btao|karo|karna|kaun|konsa|kitne|kitna|kitni|jodo|bataiye)\b|[ऀ-ॿ]", text, re.I):
         return text, False
     text = re.sub(r"\bdo\s+(?=raat|din)", "two ", text, flags=re.I)
     text = re.sub(r"(?:kaun|कौन)\s+(?:approve|अप्रूव|मंजूर)\s*(?:karega|करेगा)?", "who approves this", text, flags=re.I)
@@ -106,6 +164,8 @@ def normalize(query):
 
 
 def language_hint(query):
+    if _TELUGU.search(query):
+        return "Reply in Telugu script. Preserve exact INR amounts and distinguish domestic from overseas travel."
     if re.search(r"[ऀ-ॿ]", query):
         return "Reply in Hindi using Devanagari, preserving the exact INR amounts."
     if re.search(r"[ঀ-৿]", query):
@@ -117,6 +177,8 @@ def language_hint(query):
 
 def localized_reply(query, answer):
     """Localize deterministic replies without changing any policy numbers."""
+    if _TELUGU.search(query):
+        return _telugu_reply(answer)
     hindi = bool(re.search(r"[ऀ-ॿ]", query))
     for script, prefix in [(r"[ঀ-৿]", "নীতি অনুযায়ী"), (r"[஀-௿]", "கொள்கையின்படி")]:
         if re.search(script, query):

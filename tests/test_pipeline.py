@@ -336,3 +336,30 @@ def test_empty_flash_cannot_win(app, monkeypatch):
     assert arm["model_used"] == config.DUAL_BACKUP_MODEL
     assert arm["answer"].strip()
     assert not arm["provider_events"].get("hedges")
+
+
+@pytest.mark.parametrize("query", [
+    "హైదరాబాద్‌లో 3 రాత్రులు హోటల్ బసకు సగటున",
+    "హైదరాబాద్లో ౩ రాత్రులు హోటల్ బసకు గరిష్టంగా ఎంత?",
+    "హైదరాబాద్‌లో మూడు రాత్రులు హోటల్ బసకు ఎంత?",
+])
+def test_telugu_hyderabad_stay_after_foreign_question(app, query):
+    dual(app, "London 2 nights")
+    result = dual(app, query)["optimized"]
+    assert result["model_used"] == "python_calculator"
+    assert result["state"]["city"] == "Hyderabad" and result["state"]["city_tier"] == "Metro"
+    assert result["state"]["amount"] == 19500
+    assert result["tokens"]["prompt"] == result["tokens"]["completion"] == 0
+    assert len(result["stages"]) == 8
+    assert "హైదరాబాద్" in result["answer"] and "మేనేజర్" in result["answer"]
+    assert "3 × ₹6,500 = ₹19,500" in result["answer"]
+    assert {row["topic"] for row in result["citations"]} == {"Domestic Travel & Stay", "Approvals & Payout"}
+
+
+def test_telugu_meal_days_and_clarification(app):
+    question = dual(app, "హోటల్ పరిమితి ఎంత?")["optimized"]
+    assert "ఏ నగరానికి" in question["answer"]
+    result = dual(app, "హైదరాబాద్‌లో 3 రాత్రులు హోటల్ 4 రోజులు భోజనం")["optimized"]
+    assert "ఫైనాన్స్" in result["answer"] and "₹24,300" in result["answer"]
+    assert "4 × ₹1,200" in result["answer"]
+    assert "Telugu" in engine.language_hint("బ్రాడ్‌బ్యాండ్ పరిమితి ఎంత?")
