@@ -206,7 +206,7 @@ def test_backup_has_time_even_after_slow_primary():
     def generate(client, model, prompt, system, timeout):
         windows.append(timeout)
         if len(windows) == 1:
-            now[0] += 11
+            now[0] += 6
             raise TimeoutError
         return SimpleNamespace(text="OK")
 
@@ -216,7 +216,7 @@ def test_backup_has_time_even_after_slow_primary():
         answer = engine._generate_with_retry_and_fallback(
             None, config.DUAL_BASELINE_MODEL, "hotel", "policy",
             standard_backup=True, allow_fallback=False, health=health)
-        assert windows == [12000, 12000]
+        assert windows == [6000, 10000]
         assert answer[1] == config.DUAL_BACKUP_MODEL
         assert health.backup_first()
         now[0] += 121
@@ -365,13 +365,13 @@ def test_telugu_meal_days_and_clarification(app):
     assert "Telugu" in engine.language_hint("బ్రాడ్‌బ్యాండ్ పరిమితి ఎంత?")
 
 
-def test_slow_standard_flash_uses_one_metered_call_with_secondary():
+def test_standard_flash_uses_one_metered_call_with_secondary():
     from types import SimpleNamespace
     from collections import Counter
     events = Counter()
 
     def generate(client, model, prompt, system, timeout):
-        assert model == config.DUAL_BASELINE_MODEL and timeout >= 10000
+        assert model == config.DUAL_BASELINE_MODEL and 5000 < timeout <= 6000
         return SimpleNamespace(text="OK", usage_metadata=SimpleNamespace(
             prompt_token_count=731, candidates_token_count=25))
 
@@ -382,3 +382,17 @@ def test_slow_standard_flash_uses_one_metered_call_with_secondary():
             standard_backup=True, allow_fallback=False, health=engine.FlashHealth(), events=events)
     assert result[2:4] == (731, 25)
     assert events["generation_attempts"] == 1 and not events["unconfirmed_hedge_usage"]
+
+
+def test_flash_36_minimal_thinking_after_gateway_timeout(app):
+    original = app.models.generate_content
+    def serve(model, **kw):
+        if model == config.DUAL_BASELINE_MODEL:
+            raise RuntimeError("504 DEADLINE_EXCEEDED")
+        assert model == config.DUAL_BACKUP_MODEL
+        assert kw["config"].thinking_config.thinking_level == "MINIMAL"
+        return original(model=model, **kw)
+    with patch.object(app.models, "generate_content", side_effect=serve):
+        pair = dual(app, "Mumbai hotel limit?")
+    assert pair["baseline"]["model_used"] == config.DUAL_BACKUP_MODEL
+    assert pair["savings_pct"] is not None

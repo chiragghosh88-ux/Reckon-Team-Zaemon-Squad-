@@ -913,7 +913,7 @@ def _call_generate_with_timeout(
             temperature=0.1,
             # Limit extra reasoning on short policy questions. Flash-Lite already
             # defaults to minimal and other standalone models may not support this.
-            thinking_config=(types.ThinkingConfig(thinking_level="LOW")
+            thinking_config=(types.ThinkingConfig(thinking_level="MINIMAL" if target_model == DUAL_BACKUP_MODEL else "LOW")
                              if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL, RESERVE_FLASH) else None),
             # The Flash coordinator owns retries. SDK backoff can otherwise
             # consume the entire client timeout before we see the first 429.
@@ -1022,6 +1022,9 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
         while True:
             # A preview model may be unavailable on this project. Only use spare time for it.
             remaining = round((deadline - time.monotonic()) * 1000)
+            if index == 0 and target == DUAL_BASELINE_MODEL:
+                # Leave a full server deadline for the lower-latency standard Flash route.
+                remaining -= min(FLASH_ATTEMPT_MS, FLASH_BUDGET_MS * 5 // 8)
             if stop.is_set() or remaining <= 0:
                 raise TimeoutError("Dual Race generation deadline")
             # Independent timers per model/key slot. Never store keys or skip a
@@ -1059,6 +1062,9 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                     counters["secondary_switches"] += 1
                 elif index == 1 and retry < retries and _is_retryable_genai_error(exc):
                     counters["retries"] += 1
+                    if secondary is not None and active is client:
+                        active = secondary
+                        counters["secondary_switches"] += 1
                     sleep_fn(min(delay * 2**retry, max(0, deadline - time.monotonic())))
                     retry += 1
                 else:
@@ -1087,6 +1093,9 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                 future = completed.get(timeout=max(0, until - time.monotonic()))
             except queue.Empty:
                 if time.monotonic() >= deadline:
+                    for _, counters in pending.values():
+                        events.update(counters.copy())
+                    events["deadline_expired"] += 1
                     raise TimeoutError("Dual Race generation deadline") from None
                 events["hedges"] += 1
                 launched = True
