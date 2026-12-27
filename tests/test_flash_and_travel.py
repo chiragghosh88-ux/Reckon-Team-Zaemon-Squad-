@@ -103,3 +103,51 @@ def test_stream_skips_unavailable_baseline_but_keeps_usage(app, monkeypatch):
     assert pair["delta_inr"] is pair["savings_pct"] is None
     assert pair["optimized"]["tokens"]["prompt"] > 0
     assert not app.ledger(app.a)["dual_summary"]["comparable"]
+
+
+def test_reserve_flash_priced_and_reused(monkeypatch):
+    health = engine.FlashHealth()
+    calls = []
+
+    def serve(client, model, prompt, system, timeout):
+        calls.append(model)
+        if model != config.RESERVE_FLASH:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return SimpleNamespace(text="Answered", usage_metadata=SimpleNamespace(
+            prompt_token_count=100, candidates_token_count=12, thoughts_token_count=3))
+
+    monkeypatch.setattr(engine, "_call_generate_with_timeout", serve)
+    for _ in range(2):
+        result = engine._generate_with_retry_and_fallback(
+            object(), config.DUAL_BASELINE_MODEL, "hotel", "policy", secondary_client=object(),
+            health=health, standard_backup=True, allow_fallback=False, sleep_fn=lambda _: None)
+        assert result[:4] == ("Answered", config.RESERVE_FLASH, 100, 15)
+    assert calls == [config.DUAL_BASELINE_MODEL]*2 + [config.DUAL_BACKUP_MODEL]*2 + [config.RESERVE_FLASH]*2
+    costs = engine._calculate_stage_costs(
+        mode="baseline", model_used=config.RESERVE_FLASH, cache_hit=False, prompt_tokens=100,
+        completion_tokens=15, embed_tokens=0, context_tokens=0, baseline_prompt_tokens=100,
+        baseline_completion_tokens=15)
+    assert costs["stage_07_llm"] == round((100*0.50 + 15*3.00)*config.USD_TO_INR/1e6, 8)
+
+
+def test_first_three_failures_do_not_poison_later_comparisons(app, monkeypatch):
+    from tests.test_pipeline import recovered_dual
+    monkeypatch.setattr(engine, "_flash_health", engine.FlashHealth())
+    with patch.object(app.models, "generate_content", side_effect=RuntimeError("429 RESOURCE_EXHAUSTED")):
+        for city in ("Chennai", "Kolkata", "Mumbai"):
+            pair = recovered_dual(app, f"Hotel limit in {city}?")
+            base = pair["baseline"]
+            assert "Estimate only" in base["answer"]
+            assert base["outage_projection"]["estimated_input_tokens"] > 0
+            assert base["total_turn_cost_inr"] is pair["savings_pct"] is None
+    ledger = app.ledger(app.a)
+    assert ledger["dual_summary"]["excluded_rows"] == 6
+    assert ledger["dual_summary"]["baseline_ledger"]["turn_count"] == 0
+    good = recovered_dual(app, "Monthly broadband reimbursement limit?")
+    ledger = app.ledger(app.a)
+    assert ledger["summary"]["total_turns"] == 8
+    ds = ledger["dual_summary"]
+    assert ds["comparable"] and ds["excluded_rows"] == 6
+    assert ds["net_saved_inr"] == good["delta_inr"]
+    for side in ("baseline", "optimized"):
+        assert ds[side+"_ledger"]["total_cost_inr"] == good[side]["total_turn_cost_inr"]

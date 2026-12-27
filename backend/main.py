@@ -340,6 +340,16 @@ def _dual_response(dual, *, dashboard=False):
                         answer=notice + "\n\n" + baseline["answer"],
                         local_cost_inr=baseline.get("total_turn_cost_inr"),
                         total_turn_cost_inr=None, savings_pct=None)
+        projection = dual.get("outage_projection")
+        if projection:
+            baseline["outage_projection"] = projection
+            diff = projection["estimated_difference_inr"]
+            direction = "less" if diff >= 0 else "more"
+            baseline["answer"] += (
+                f"\n\n**Estimate only · {projection['model']}**  \n"
+                f"Full prompt with the same answer length: ₹{projection['estimated_cost_inr']:.4f}. "
+                f"RECKON cost ₹{projection['reckon_cost_inr']:.4f} (₹{abs(diff):.4f} {direction} than the estimate). "
+                "No estimated savings are added to the ledger.")
         if dashboard:
             # The dashboard treats a present breakdown as a completed comparison arm.
             # Retain the actual overhead in stages and the persisted usage ledger.
@@ -355,8 +365,16 @@ def _dual_response(dual, *, dashboard=False):
     }
 
 
-def _build_mode_ledger_summary(conn, mode: str, scope: tuple[str, ...]) -> dict[str, Any]:
+def _build_mode_ledger_summary(conn, mode: str, scope: tuple[str, ...], *, matched_only=False) -> dict[str, Any]:
     session_filter = "AND session_id IN (?, ?, ?)" if scope else ""
+    if matched_only:
+        # Match by race, never by adjacent rows or total counts. The outer scope
+        # already limits the employee; bind the partner to their other arm too.
+        session_filter += """ AND race_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM cost_ledger peer
+            WHERE peer.session_id = ? AND peer.mode != cost_ledger.mode
+              AND peer.race_id = cost_ledger.race_id)"""
+        scope = (*scope, scope[2 if mode == "baseline" else 1])
     # Aggregate integer 10^-8 INR units so small context and ingestion charges
     # survive aggregation and match the precision of the per-turn amounts.
     stage_sums = ", ".join(
@@ -439,8 +457,13 @@ def get_ledger(
             scope,
         ).fetchone()
 
-        baseline_ledger = _build_mode_ledger_summary(conn, "baseline", scope)
-        optimized_ledger = _build_mode_ledger_summary(conn, "optimized", scope)
+        # Single-mode history retains its existing all-spend view. For pure Dual
+        # Race sessions, count only matched pairs in the comparison, even after outages.
+        matched_only = bool(scope and not conn.execute(
+            "SELECT 1 FROM cost_ledger WHERE session_id=? LIMIT 1", (scope[0],)
+        ).fetchone())
+        baseline_ledger = _build_mode_ledger_summary(conn, "baseline", scope, matched_only=matched_only)
+        optimized_ledger = _build_mode_ledger_summary(conn, "optimized", scope, matched_only=matched_only)
 
     total_turns = int(agg["total_turns"])
     optimized_turns = int(agg["optimized_turns"])
@@ -448,6 +471,9 @@ def get_ledger(
     # Equal counts alone can mix unrelated standalone queries or two failed races.
     comparable = bool(total_turns and agg["paired_rows"] == total_turns == 2 * agg["races"]
                       and baseline_turns == optimized_turns)
+    if matched_only:
+        comparable = bool(baseline_ledger["turn_count"] and
+                          baseline_ledger["turn_count"] == optimized_ledger["turn_count"])
     cache_hit_rate_pct = (
         round((int(agg["opt_cache_hits"]) / optimized_turns) * 100.0, 2)
         if optimized_turns > 0
@@ -476,6 +502,7 @@ def get_ledger(
         },
         "dual_summary": {
             "comparable": comparable,
+            "excluded_rows": total_turns - baseline_ledger["turn_count"] - optimized_ledger["turn_count"],
             "baseline_ledger": baseline_ledger,
             "optimized_ledger": optimized_ledger,
             "net_saved_inr": dual_net_saved,

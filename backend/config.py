@@ -44,6 +44,8 @@ EMBEDDING_DIM = _env_int("RECKON_EMBEDDING_DIM", 256)
 # Dual Race keeps a fixed pair even when standalone routing is customized.
 DUAL_BASELINE_MODEL = "gemini-3.8-flash"
 DUAL_BACKUP_MODEL = "gemini-3.6-flash"
+# Last standard Flash route when both stable Flash models are unavailable.
+RESERVE_FLASH = "gemini-3-flash-preview"
 DUAL_OPTIMIZED_MODEL = "gemini-3.5-flash-lite"
 LITE_MODEL = _env_str("RECKON_FAST_MODEL", DUAL_OPTIMIZED_MODEL)
 STRONG_MODEL = _env_str("RECKON_REASONING_MODEL", DUAL_BASELINE_MODEL)
@@ -84,6 +86,10 @@ BASELINE_INPUT_PER_1M = _env_float("RECKON_BASELINE_INPUT_PER_1M", _flash_input 
 BASELINE_OUTPUT_PER_1M = _env_float("RECKON_BASELINE_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
 BACKUP_INPUT_PER_1M = _env_float("RECKON_BACKUP_INPUT_PER_1M", _flash_input * USD_TO_INR)
 BACKUP_OUTPUT_PER_1M = _env_float("RECKON_BACKUP_OUTPUT_PER_1M", _flash_output * USD_TO_INR)
+
+# Google Gemini 3 Flash Preview standard text rates per million tokens.
+RESERVE_INPUT_PER_1M = 0.50 * USD_TO_INR
+RESERVE_OUTPUT_PER_1M = 3.00 * USD_TO_INR
 
 # Optimized tiers (gemini-3.5-flash-lite / gemini-3.8-flash + local SQLite RRF + DO 4GB VM)
 FAST_INPUT_PER_1M = _env_float("RECKON_FAST_INPUT_PER_1M", 0.30 * USD_TO_INR)

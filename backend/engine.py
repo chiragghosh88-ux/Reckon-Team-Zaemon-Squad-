@@ -41,7 +41,7 @@ try:
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
         DUAL_BASELINE_MODEL,
-        DUAL_BACKUP_MODEL,
+        DUAL_BACKUP_MODEL, RESERVE_FLASH, RESERVE_INPUT_PER_1M, RESERVE_OUTPUT_PER_1M,
         METRO_CITIES, TIER2_CITIES,
         BACKUP_INPUT_PER_1M,
         BACKUP_OUTPUT_PER_1M,
@@ -88,7 +88,7 @@ except ImportError:
         CACHE_SIMILARITY_THRESHOLD,
         DB_PATH,
         DUAL_BASELINE_MODEL,
-        DUAL_BACKUP_MODEL,
+        DUAL_BACKUP_MODEL, RESERVE_FLASH, RESERVE_INPUT_PER_1M, RESERVE_OUTPUT_PER_1M,
         METRO_CITIES, TIER2_CITIES,
         BACKUP_INPUT_PER_1M,
         BACKUP_OUTPUT_PER_1M,
@@ -869,13 +869,13 @@ def _call_generate_with_timeout(
             # Limit extra reasoning on short policy questions. Flash-Lite already
             # defaults to minimal and other standalone models may not support this.
             thinking_config=(types.ThinkingConfig(thinking_level="LOW")
-                             if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL) else None),
+                             if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL, RESERVE_FLASH) else None),
             # The Flash coordinator owns retries. SDK backoff can otherwise
             # consume the entire client timeout before we see the first 429.
             http_options=types.HttpOptions(
                 timeout=server_timeout_ms,
                 retry_options=types.HttpRetryOptions(attempts=1)
-                if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL) else None,
+                if target_model in (DUAL_BASELINE_MODEL, DUAL_BACKUP_MODEL, RESERVE_FLASH) else None,
             ),
         ),
     )
@@ -890,6 +890,11 @@ class FlashHealth:
     def __init__(self):
         self._lock = threading.Lock()
         self._until = 0.0
+        self._reserve_until = 0.0
+
+    def reserve_first(self):
+        with self._lock:
+            return time.monotonic() < self._reserve_until
 
     def backup_first(self):
         with self._lock:
@@ -897,6 +902,11 @@ class FlashHealth:
 
     def record(self, model, success):
         with self._lock:
+            if model == RESERVE_FLASH:
+                self._reserve_until = time.monotonic() + 120 if success else 0.0
+                return
+            if success:
+                self._reserve_until = 0.0
             if model == DUAL_BASELINE_MODEL:
                 self._until = 0.0 if success else time.monotonic() + 120
             elif not success:
@@ -922,12 +932,27 @@ def _read_generation(response, prompt, system_instruction, events):
     return text, prompt_tokens, completion_tokens
 
 
+def _flash_rates(model):
+    if model == RESERVE_FLASH:
+        return RESERVE_INPUT_PER_1M, RESERVE_OUTPUT_PER_1M
+    if model == DUAL_BACKUP_MODEL:
+        return BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M
+    return BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
+
+
 def _race_flash(client, model, prompt, system, secondary, health, events, sleep_fn, retries, delay):
     """Only this coordinator chooses a winner. Workers never write chat or ledger rows."""
     models = [model, DUAL_BACKUP_MODEL]
     if health and health.backup_first():
         models.reverse()
         events["backup_first"] += 1
+    # Only interactive failover with a secondary key uses the reserve.
+    if health and secondary is not None:
+        if health.reserve_first():
+            models.insert(0, RESERVE_FLASH)
+            events["reserve_first"] += 1
+        else:
+            models.append(RESERVE_FLASH)
     deadline = time.monotonic() + DUAL_BUDGET_MS / 1000
     hedge_at = time.monotonic() + max(0, DUAL_HEDGE_MS) / 1000
     stop = threading.Event()
@@ -941,7 +966,9 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
         # A secondary-key switch is not a transient-error retry.
         retry = 0
         while True:
-            remaining = round((deadline - time.monotonic()) * 1000)
+            # Reserve part of the same deadline for the last route.
+            cutoff = deadline - (min(5.0, DUAL_BUDGET_MS / 3000) if len(models) == 3 and index < 2 else 0)
+            remaining = round((cutoff - time.monotonic()) * 1000)
             if stop.is_set() or remaining <= 0:
                 raise TimeoutError("Dual Race generation deadline")
             try:
@@ -963,7 +990,7 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                     sleep_fn(min(0.25, delay, max(0, deadline-time.monotonic())))
                     active = secondary
                     counters["secondary_switches"] += 1
-                elif index and retry < retries and _is_retryable_genai_error(exc):
+                elif index == 1 and retry < retries and _is_retryable_genai_error(exc):
                     counters["retries"] += 1
                     sleep_fn(min(delay * 2**retry, max(0, deadline - time.monotonic())))
                     retry += 1
@@ -980,8 +1007,7 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
         if future.cancelled() or future.exception() is not None:
             return
         _, inputs, outputs = future.result()
-        rates = ((BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M) if other == DUAL_BACKUP_MODEL
-                 else (BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M))
+        rates = _flash_rates(other)
         finops.LOG.info("extra_flash_usage model=%s prompt=%d completion=%d cost_inr=%.8f",
                         other, inputs, outputs, (inputs*rates[0] + outputs*rates[1])/1e6)
 
@@ -1005,6 +1031,8 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
             try:
                 answer, inputs, outputs = future.result()
             except Exception as exc:
+                if target == RESERVE_FLASH and getattr(exc, "code", None) in (400, 403, 404):
+                    exc = RuntimeError("UNAVAILABLE: Flash preview is not enabled")
                 if not (_is_retryable_genai_error(exc) or getattr(exc, "code", None) == 404):
                     raise
                 if health:
@@ -1012,8 +1040,13 @@ def _race_flash(client, model, prompt, system, secondary, health, events, sleep_
                 if not launched:
                     launched = True
                     launch(1)
+                elif not pending and len(models) == 3 and index != 2:
+                    events["third_route"] += 1
+                    launch(2)
                 elif not pending:
-                    raise
+                    if getattr(exc, "code", None) == 404:
+                        raise RuntimeError("UNAVAILABLE: no Flash model available") from exc
+                    raise exc
                 continue
             stop.set()
             if health:
@@ -1387,8 +1420,8 @@ def _calculate_stage_costs(
             context_rate = BASELINE_CONTEXT_PER_1K_TOKENS
             if not estimate and model_used == LITE_MODEL:
                 in_rate, out_rate = FAST_INPUT_PER_1M, FAST_OUTPUT_PER_1M
-            elif not estimate and model_used == DUAL_BACKUP_MODEL:
-                in_rate, out_rate = BACKUP_INPUT_PER_1M, BACKUP_OUTPUT_PER_1M
+            elif not estimate:
+                in_rate, out_rate = _flash_rates(model_used)
             else:
                 in_rate, out_rate = BASELINE_INPUT_PER_1M, BASELINE_OUTPUT_PER_1M
         else:
@@ -1787,6 +1820,10 @@ def answer_query(
         if bilingual:
             sys_prompt += "\n" + language_hint(clean_query)
         context_tokens = _estimate_tokens(_history_text(prior_history) + clean_query)
+        if dual_race:
+            # Preserve counts only, never history or raw prompts, for outage projections.
+            events["full_prompt_estimate"] = _estimate_tokens(sys_prompt + "\n" + user_prompt)
+            events["history_units"] = context_tokens
 
         answer, model_used, prompt_tokens, completion_tokens, fallback_triggered = (
             _generate_with_retry_and_fallback(
@@ -1844,7 +1881,8 @@ def answer_query(
             "query": clean_query,
             "answer": answer,
             "model_used": model_used,
-            "routed_model": DUAL_BACKUP_MODEL if events["backup_first"] else baseline_model,
+            "routed_model": (RESERVE_FLASH if events["reserve_first"] else
+                             DUAL_BACKUP_MODEL if events["backup_first"] else baseline_model),
             "fallback_triggered": fallback_triggered,
             "routing_reason": "baseline_full_replay",
             "cache_hit": False,
@@ -2088,6 +2126,25 @@ def session_namespaces(session_id: str) -> tuple[str, str, str]:
     return session_id, f"{session_id}__baseline", f"{session_id}__optimized"
 
 
+def _outage_projection(events, baseline, optimized):
+    """Price the full prompt assuming the same visible response. Never write this to spend."""
+    inputs = events["full_prompt_estimate"]
+    if (not inputs or optimized["model_used"] == "local_fallback"
+            or optimized["session_state"].get("pending_slot") or not optimized["answer"]):
+        return None
+    outputs = _estimate_tokens(optimized["answer"])
+    costs = _calculate_stage_costs(
+        mode="baseline", model_used=DUAL_BASELINE_MODEL, cache_hit=False,
+        prompt_tokens=inputs, completion_tokens=outputs, embed_tokens=baseline["tokens"]["embed"],
+        context_tokens=events["history_units"], baseline_prompt_tokens=inputs,
+        baseline_completion_tokens=outputs)
+    full = costs["total_cost_inr"]
+    actual = optimized["costs"]["total_cost_inr"]
+    return dict(model=DUAL_BASELINE_MODEL, estimated_input_tokens=inputs,
+                estimated_output_tokens=outputs, estimated_cost_inr=full,
+                reckon_cost_inr=actual, estimated_difference_inr=round(full-actual, 8))
+
+
 async def run_dual_chat(
     session_id: str,
     query: str,
@@ -2165,8 +2222,12 @@ async def run_dual_chat(
                     completed_embed_tokens=shared[3] if shared is not None else 0,
                 )
                 pair[index]["stages"] = finops.records(pair[index])
+        projection = None
+        if pair[0]["model_used"] == "local_fallback":
+            projection = _outage_projection(attempts[0], pair[0], pair[1])
         return dict(session_id=session_id, query=query.strip(), baseline=pair[0], optimized=pair[1],
-                    comparable=False, delta_inr=None, delta_latency_ms=None, savings_pct=None)
+                    outage_projection=projection, comparable=False, delta_inr=None,
+                    delta_latency_ms=None, savings_pct=None)
     if failures:
         error = failures[0]
         if (not allow_partial or len(failures) != 1 or not isinstance(error, Exception)
