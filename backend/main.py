@@ -113,7 +113,7 @@ async def lifespan(application: FastAPI):
     try:
         _ensure_kb_ready()
     except RuntimeError as exc:
-        logger.warning("Startup auto-ingestion skipped: %s", exc)
+        logger.warning("Startup auto-ingestion skipped: %s", type(exc).__name__)
     yield
 
 
@@ -333,6 +333,7 @@ async def _stream_dual(args):
 def _dual_response(dual, *, dashboard=False):
     finops.validate_pair(dual)
     baseline = _format_chat_response(dual["baseline"])
+    optimized = _format_chat_response(dual["optimized"])
     if baseline["model_used"] == "local_fallback" or baseline.get("unavailable"):
         # A local recovery can be useful, but its overhead is not a Flash quote.
         target = regional.requested(dual["query"]) or regional.previous_language(baseline["answer"])
@@ -341,6 +342,7 @@ def _dual_response(dual, *, dashboard=False):
             "ಬೇಸ್‌ಲೈನ್ ಲಭ್ಯವಿಲ್ಲ. ವೆಚ್ಚಗಳನ್ನು ಹೋಲಿಸಲಾಗಿಲ್ಲ.",
             "బేస్‌లైన్ అందుబాటులో లేదు. ఖర్చుల పోలిక చేయలేదు."
         ) if target else "Baseline unavailable — comparison skipped"
+        optimized["savings_pct"] = None
         baseline.update(unavailable=True, status="baseline_unavailable",
                         answer=notice + "\n\n" + baseline["answer"],
                         local_cost_inr=baseline.get("total_turn_cost_inr"),
@@ -366,7 +368,7 @@ def _dual_response(dual, *, dashboard=False):
         "query": dual["query"],
         "session_id": dual["session_id"],
         "baseline": baseline,
-        "optimized": _format_chat_response(dual["optimized"]),
+        "optimized": optimized,
         "delta_inr": dual["delta_inr"], "savings_inr": dual["delta_inr"],
         "delta_latency_ms": dual["delta_latency_ms"],
         "savings_pct": dual["savings_pct"],
@@ -472,6 +474,11 @@ def get_ledger(
         ).fetchone())
         baseline_ledger = _build_mode_ledger_summary(conn, "baseline", scope, matched_only=matched_only)
         optimized_ledger = _build_mode_ledger_summary(conn, "optimized", scope, matched_only=matched_only)
+        comparison_rows = baseline_ledger["turn_count"] + optimized_ledger["turn_count"]
+        if matched_only and not comparison_rows:
+            # With no comparable pairs, still display actual RECKON spend. Never
+            # subtract these unpaired costs from a later successful comparison.
+            optimized_ledger = _build_mode_ledger_summary(conn, "optimized", scope)
 
     total_turns = int(agg["total_turns"])
     optimized_turns = int(agg["optimized_turns"])
@@ -510,7 +517,7 @@ def get_ledger(
         },
         "dual_summary": {
             "comparable": comparable,
-            "excluded_rows": total_turns - baseline_ledger["turn_count"] - optimized_ledger["turn_count"],
+            "excluded_rows": total_turns - comparison_rows,
             "baseline_ledger": baseline_ledger,
             "optimized_ledger": optimized_ledger,
             "net_saved_inr": dual_net_saved,

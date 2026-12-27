@@ -45,7 +45,8 @@ def prepare(directory):
     copyfile(root / "data" / "policies.md", policies)
     os.environ["RECKON_DB_PATH"] = str(Path(directory) / "local.db")
     os.environ["RECKON_POLICIES_PATH"] = str(policies)
-    for key in ("GEMINI_API_KEY", "GEMINI_API_KEY_SECONDARY", "ADMIN_API_KEY"):
+    for key in ("GEMINI_API_KEY", "GEMINI_API_KEY_SECONDARY", "BASELINE_GEMINI_API_KEY",
+                "GEMINI_API_KEY_2", "GEMINI_API_KEYS", "ADMIN_API_KEY"):
         os.environ[key] = ""  # dotenv must never enable external calls or uploads here.
 
     from backend import ingest, main

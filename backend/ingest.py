@@ -5,17 +5,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 if __package__:
-    from . import policy_store
+    from . import policy_store, gemini_keys
 else:
-    import policy_store
-import os
+    import policy_store, gemini_keys
 import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
@@ -24,39 +22,27 @@ try:
         DB_PATH,
         EMBEDDING_DIM,
         EMBEDDING_MODEL,
-        GEMINI_API_KEY_SECONDARY,
         POLICIES_PATH,
-        ROOT_DIR,
     )
 except ImportError:
     from config import (
         DB_PATH,
         EMBEDDING_DIM,
         EMBEDDING_MODEL,
-        GEMINI_API_KEY_SECONDARY,
         POLICIES_PATH,
-        ROOT_DIR,
     )
 
 
 def get_genai_client() -> genai.Client:
-    """Load .env and return an authenticated primary Google GenAI client."""
-    load_dotenv(ROOT_DIR / ".env")
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError(
-            "GEMINI_API_KEY is not set. Add your Google AI Studio key to .env first."
-        )
-    return genai.Client(api_key=api_key)
+    keys = gemini_keys.ordered_keys()
+    if not keys:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+    return genai.Client(api_key=keys[0])
 
 
 def get_secondary_genai_client() -> genai.Client | None:
-    """Load .env and return an optional secondary Google GenAI client for 429 failover."""
-    load_dotenv(ROOT_DIR / ".env")
-    api_key = (os.getenv("GEMINI_API_KEY_SECONDARY", "").strip() or GEMINI_API_KEY_SECONDARY).strip()
-    if not api_key:
-        return None
-    return genai.Client(api_key=api_key)
+    keys = gemini_keys.ordered_keys()
+    return genai.Client(api_key=keys[1]) if len(keys) > 1 else None
 
 
 def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
@@ -112,7 +98,10 @@ def embed_text(client: genai.Client, text: str) -> np.ndarray:
     response = client.models.embed_content(
         model=EMBEDDING_MODEL,
         contents=text,
-        config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM),
+        config=types.EmbedContentConfig(
+            output_dimensionality=EMBEDDING_DIM,
+            http_options=types.HttpOptions(timeout=10000, retry_options=types.HttpRetryOptions(attempts=1)),
+        ),
     )
     if not response.embeddings:
         raise RuntimeError("Embedding API returned no embeddings.")
@@ -208,6 +197,7 @@ def ingest_policies(
             conn.execute("DELETE FROM chunks WHERE section_id = ?", (stale_id,))
             conn.execute("DELETE FROM chunks_fts WHERE section_id = ?", (stale_id,))
 
+        pool = (client,) if client is not None else None
         embedded = 0
         skipped = 0
 
@@ -219,10 +209,9 @@ def ingest_policies(
                 skipped += 1
                 continue
 
-            if client is None:
-                client = get_genai_client()
-
-            vector = embed_text(client, sec["content"])
+            if pool is None:
+                pool = gemini_keys.clients()
+            vector = gemini_keys.run(pool, "ingestion", lambda active: embed_text(active, sec["content"]))
             blob = vector.tobytes()
 
             conn.execute(

@@ -33,9 +33,19 @@ def _env_str(name: str, default: str) -> str:
     return raw if raw else default
 
 
+def ordered_keys(mode="optimized"):
+    # config loads .env before the first request. Keep the original secondary alias.
+    primary = os.getenv("GEMINI_API_KEY", "")
+    baseline = os.getenv("BASELINE_GEMINI_API_KEY", "")
+    backups = (os.getenv("GEMINI_API_KEY_2", ""), os.getenv("GEMINI_API_KEY_SECONDARY", ""),
+               *os.getenv("GEMINI_API_KEYS", "").split(","))
+    keys = (baseline, primary, *backups) if mode == "baseline" else (primary, *backups, baseline)
+    return tuple(dict.fromkeys(k.strip() for k in keys if k.strip()))
+
+
 # API Keys (loaded from .env / environment; never commit real keys)
 ADMIN_API_KEY = _env_str("ADMIN_API_KEY", "")
-GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
+GEMINI_API_KEY = next(iter(ordered_keys()), "")  # Health/benchmark checks accept any configured slot.
 GEMINI_API_KEY_SECONDARY = _env_str("GEMINI_API_KEY_SECONDARY", "")
 
 # Models & Embeddings
