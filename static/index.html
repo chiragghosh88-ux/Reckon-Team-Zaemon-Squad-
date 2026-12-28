@@ -849,7 +849,7 @@
           <button id="mode-baseline" class="seg-btn" type="button">Baseline</button>
         </div>
         <div class="divider-v"></div>
-        <button type="button" class="btn" id="hr-open" aria-haspopup="dialog">HR Portal <span id="hr-badge" hidden></span></button>
+        <a class="btn" id="hr-open" href="/hr" target="_blank" rel="noopener">HR Portal ↗</a>
         <button type="button" id="btn-pricing" class="btn" aria-haspopup="dialog" aria-controls="pricing">Pricing &amp; Business Model</button>
         <button id="btn-clear-chat" class="btn" type="button">Clear Chat</button>
         <button id="btn-reset-mine" class="btn btn-danger" type="button">Reset My Data</button>
@@ -865,7 +865,7 @@
           <span id="header-cache-pill" class="tag emerald num">Cache Hit Rate: 0.0%</span>
         </div>
 
-        <div class="hr-identity" id="hr-identity" hidden>
+        <div class="hr-identity" id="hr-identity" data-demo="{{DEMO_ENABLED}}" hidden>
           <label>Employee <select id="hr-demo" aria-label="Demo employee">
             <option value="">Anonymous Employee</option>
             <option value="EMP-1042">Ananya Sharma · EMP-1042</option>
@@ -1058,38 +1058,8 @@
     </form>
   </dialog>
 
-  <dialog id="hr-portal" class="hr-panel" data-demo="{{DEMO_ENABLED}}" aria-labelledby="hr-title">
-    <header><h2 id="hr-title">HR Portal</h2>
-      <button class="btn" id="hr-bell" hidden>Notifications</button>
-      <button class="btn" id="hr-out" hidden>Log out</button>
-      <button class="btn" data-close aria-label="Close HR Portal">✕</button>
-    </header>
-    <div id="hr-error" role="alert"></div>
-    <form id="hr-login">
-      <p>Sign in to review compliance alerts and audit traces.</p>
-      <label>Work email<input name="email" type="email" required autocomplete="username"></label>
-      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
-      <button class="btn hr-primary">Sign in</button>
-    </form>
-    <section id="hr-console" hidden>
-      <div id="hr-kpis"></div>
-      <form id="hr-filters">
-        <input name="q" type="search" placeholder="Search queries" aria-label="Search queries">
-        <select name="severity" aria-label="Severity"><option value="">All severities</option><option>NONE</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select>
-        <select name="status" aria-label="Review status"><option value="">All statuses</option><option>OPEN</option><option>UNDER_REVIEW</option><option>ESCALATED</option><option>CLEARED</option></select>
-        <input name="employee" placeholder="Employee / ID" aria-label="Employee">
-        <label>From<input name="from_date" type="date"></label><label>To<input name="to_date" type="date"></label>
-        <button class="btn hr-primary">Apply</button><button class="btn" type="button" id="hr-export">Export CSV</button>
-      </form>
-      <div class="hr-scroll"><table><thead><tr><th>Timestamp</th><th>Employee</th><th>Department</th><th>Query</th><th>Risk</th><th>Categories</th><th>Status</th><th>Trace</th></tr></thead>
-        <tbody id="hr-rows"></tbody></table></div>
-      <footer><span id="hr-page"></span><button class="btn" id="hr-prev">Previous</button><button class="btn" id="hr-next">Next</button></footer>
-    </section>
-  </dialog>
-  <dialog class="hr-panel" id="hr-side" aria-label="HR details"></dialog>
-  <div role="status" id="hr-toast" hidden></div>
   <script src="/static/session.js"></script>
-  <script defer src="/static/hr.js"></script>
+
   <script src="/static/performance.js"></script>
   <script>
     let currentMode = "dual";

@@ -18,6 +18,7 @@ app = main.app
 if os.getenv("VERCEL"):
     from backend.preview import PreviewStore
     store = PreviewStore.from_env()
+    app.state.temporary_storage = store is None
     if store:
         app.state.shared_storage = True
         app.middleware("http")(store.dispatch)

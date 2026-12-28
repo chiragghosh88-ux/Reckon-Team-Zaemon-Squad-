@@ -243,6 +243,13 @@ def _raise_http_for_engine_error(exc: Exception, events: Counter | None = None) 
     }) from exc
 
 
+@app.get("/hr", response_class=HTMLResponse)
+def hr_portal() -> HTMLResponse:
+    """Public sign-in shell. Only the authenticated HR endpoints serve audit data."""
+    return HTMLResponse((STATIC_DIR / "hr.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "private, no-store", "X-Frame-Options": "DENY"})
+
+
 @app.get("/")
 def serve_index() -> Response:
     """Serve the single-page RECKON UI."""

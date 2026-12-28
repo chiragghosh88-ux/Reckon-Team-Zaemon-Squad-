@@ -20,6 +20,19 @@ else:
 router = APIRouter(prefix="/api/auth")
 passwords = PasswordHash.recommended()
 COOKIE = "reckon_session"
+EMPLOYEE_COOKIE = "reckon_employee"
+
+
+def cookie_name(request):
+    # The two browser surfaces must not replace each other's identity.
+    # Unscoped API clients keep the existing cookie and bearer contract.
+    if request.headers.get("X-Reckon-View") == "employee" and request.url.path in {
+        "/api/auth/demo-employee", "/api/auth/employee/login", "/api/auth/me",
+        "/api/auth/logout", "/api/chat", "/api/chat/dual",
+    }:
+        return EMPLOYEE_COOKIE
+    return COOKIE
+
 DEMOS = {"EMP-1042": ("Ananya Sharma", "Engineering"), "EMP-1088": ("Rohan Verma", "Sales"),
          "EMP-1104": ("Priya Nair", "Marketing")}
 _attempts = defaultdict(deque)
@@ -87,7 +100,11 @@ def public(user):
 
 def version(user):
     # Bind issued credentials to this account and invalidate them on password rotation.
-    return hmac.new(secret().encode(), (user["email"] + ":" + (user["password_hash"] or "")).encode(),
+    # Each cold worker salts the seeded Argon2 hash independently. Bind admin
+    # sessions to the configured credential with a keyed digest stable across workers.
+    credential = (os.getenv("HR_ADMIN_PASSWORD", "") if user["role"] == "hr_admin"
+                  else user["password_hash"] or "")
+    return hmac.new(secret().encode(), (user["email"] + ":" + credential).encode(),
                     hashlib.sha256).hexdigest()
 
 
@@ -96,14 +113,14 @@ def issue(request, response, user, demo=False):
     now = int(time.time())
     token = jwt.encode(dict(sub=str(user["id"]), role=user["role"], iat=now, exp=now+ttl,
                             demo=demo, ver=version(user)), secret(), algorithm="HS256")
-    response.set_cookie(COOKIE, token, max_age=ttl, httponly=True, samesite="lax",
+    response.set_cookie(cookie_name(request), token, max_age=ttl, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https" or os.getenv("APP_ENV") == "production")
     return public(user)
 
 
 def get_optional_user(request: Request):
     header = request.headers.get("authorization")
-    token = request.cookies.get(COOKIE)
+    token = request.cookies.get(cookie_name(request))
     if header is not None:
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer":
@@ -186,8 +203,8 @@ def demo(data: dict, request: Request, response: Response):
 
 
 @router.post("/logout")
-def logout(response: Response):
-    response.delete_cookie(COOKIE, httponly=True, samesite="lax")
+def logout(request: Request, response: Response):
+    response.delete_cookie(cookie_name(request), httponly=True, samesite="lax")
     return {"authenticated": False}
 
 

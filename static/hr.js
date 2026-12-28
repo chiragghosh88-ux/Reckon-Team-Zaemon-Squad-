@@ -25,6 +25,11 @@
     get("login").hidden = false;
     get("rows").replaceChildren();
     get("kpis").replaceChildren();
+    get("filters").reset();
+    page = 1;
+    filters = new URLSearchParams();
+    cursor = 0;
+    document.title = "HR Portal · RECKON";
     portal.classList.remove("active");
   }
   async function api(path, method="GET", data) {
@@ -40,12 +45,13 @@
     return result;
   }
   function showError(e) {
-    if (side.open || !portal.open) notify(e.message);
+    if (side.open) notify(e.message);
     else get("error").textContent = e.message;
   }
   function notify(message) {
-    (side.open ? side : portal.open ? portal : document.body).append(toast);
+    (side.open ? side : document.body).append(toast);
     toast.textContent = message;
+    toast.onclick = null;
     toast.hidden = false;
     clearTimeout(hiding);
     hiding = setTimeout(() => toast.hidden=true, 6500);
@@ -53,7 +59,7 @@
   function badge(n) {
     get("badge").hidden = !admin || !n;
     get("badge").textContent = n;
-    get("bell").textContent = "Notifications · " + n;
+    document.title = (n ? "("+n+") " : "") + "HR Portal · RECKON";
   }
   async function list() {
     const current = ++listId;
@@ -70,34 +76,52 @@
     get("next").disabled = page*result.limit >= result.total;
   }
   async function refresh() {
-    if (!admin || !portal.open) return;
+    if (!admin) return;
     const [stats, chain] = await Promise.all([api("hr/notifications/summary"),api("hr/integrity/verify"),list()]);
     badge(stats.unread_count);
+    get("storage").hidden = !stats.temporary_storage;
     get("kpis").innerHTML = [
       ["Unread alerts",stats.unread_count],["Critical / high open",stats.critical_open_count+" / "+stats.high_open_count],
       ["Flagged today",stats.flagged_today],["Ledger chain",chain.valid?"Verified ✓":"Tampered!"]
     ].map(([label,value])=>`<div>${label}<strong>${esc(value)}</strong></div>`).join("");
+    if (stats.critical_open_count || stats.high_open_count) get("kpis").children[1].querySelector("strong").className="attention";
   }
   async function poll(initial=false) {
     if (busy || !admin || document.visibilityState!=="visible") return;
     busy = true;
     try {
       const result = await api("hr/notifications?after_id="+cursor);
+      const changed = String(result.unread_count) !== get("badge").textContent;
       badge(result.unread_count);
       cursor = result.latest_id;
-      if (!initial && result.items.length) {
-        const urgent = result.items.filter(x=>["HIGH","CRITICAL"].includes(x.severity));
-        if (urgent.length) notify(urgent.map(n=>n.message).join(" • "));
+      const urgent = result.items.filter(x=>!x.is_read && ["HIGH","CRITICAL","MEDIUM"].includes(x.severity));
+      if (!initial && (result.items.length || changed)) {
         if (side.open && get("read-all")) await inbox();
         await refresh();
       }
+      if (!admin) return;
+      if (urgent.length) {
+        const alert = initial ? urgent[0] : urgent[urgent.length-1];
+        notify(alert.message);
+        const label = document.createElement("strong");
+        label.textContent = (initial ? "Unread alert" : "New alert") + " · Inspect trace →";
+        toast.prepend(label);
+        toast.onclick = () => { toast.hidden = true; trace(alert.audit_log_id).catch(showError); };
+      }
+      get("live").textContent = "● Live · Checked " + new Date().toLocaleTimeString();
+      get("live").className = "connected";
     } finally { busy = false; }
   }
   function schedule(initial=false) {
     clearInterval(timer);
     if (!admin || document.visibilityState!=="visible") return;
-    poll(initial).catch(showError);
-    timer = setInterval(()=>poll().catch(showError),5000);
+    function failed(e) {
+      get("live").textContent = "Reconnect pending";
+      get("live").className = "";
+      showError(e);
+    }
+    poll(initial).catch(failed);
+    timer = setInterval(()=>poll().catch(failed),5000);
   }
   function drawer(title, body) {
     side.innerHTML = '<header><h2>'+title+'</h2>'+button("data-close","Close")+"</header>"+body;
@@ -135,41 +159,37 @@
        ${button('data-review="UNDER_REVIEW"',"Under review")}${button('data-review="ESCALATED"',"Escalate")}${button('data-review="CLEARED"',"Clear")}
       </div></article>`);
   }
-  function changeIdentity(open=false) {
-    clearAdmin();
-    sessionStorage.removeItem("reckon.employee.v1");
-    if (open) sessionStorage.setItem("reckon.openHR","true");
-    localStorage.setItem("reckon.identityChanged",String(Date.now()));
-    location.reload();
+  async function start() {
+    admin = true;
+    portal.classList.add("active");
+    get("login").hidden = true;
+    get("console").hidden = get("out").hidden = get("bell").hidden = false;
+    get("error").textContent = "";
+    schedule(true);
+    await refresh();
   }
-  window.addEventListener("storage", event=>{
-    if (event.key==="reckon.identityChanged") {
-      clearAdmin();
-      sessionStorage.removeItem("reckon.employee.v1");
-      location.reload();
-    }
-  });
   get("login").onsubmit = async event=>{
     event.preventDefault();
-    get("error").textContent="";
+    const form = event.target, submit = form.querySelector("button");
+    submit.disabled = true;
+    get("error").textContent = "";
     try {
-      await api("auth/hr/login","POST",Object.fromEntries(new FormData(event.target)));
-      changeIdentity(true);
+      await api("auth/hr/login","POST",Object.fromEntries(new FormData(form)));
+      form.reset();
+      await start();
+    } catch(e) { showError(e); }
+    finally { submit.disabled = false; }
+  };
+  get("out").onclick = async ()=>{
+    try {
+      await api("auth/logout","POST");
+      clearAdmin();
+      localStorage.setItem("reckon.hrLogout",String(Date.now()));
     } catch(e) { showError(e); }
   };
-  get("demo").onchange = async event=>{
-    const emp_code = event.target.value;
-    try {
-      if (emp_code) await api("auth/demo-employee","POST",{emp_code});
-      else await api("auth/logout","POST");
-      changeIdentity();
-    } catch(e) { event.target.value = event.target.dataset.previous; showError(e); }
-  };
-  get("out").onclick = ()=>api("auth/logout","POST").then(()=>changeIdentity()).catch(showError);
-  get("open").onclick = ()=>{
-    portal.showModal();
-    refresh().catch(showError);
-  };
+  window.addEventListener("storage", e => {
+    if (e.key === "reckon.hrLogout") clearAdmin();
+  });
   get("bell").onclick = ()=>inbox().catch(showError);
   get("filters").onsubmit = event=>{
     event.preventDefault();
@@ -201,19 +221,8 @@
   });
   document.addEventListener("visibilitychange",()=>schedule());
   window.addEventListener("pagehide",()=>clearInterval(timer));
+  window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
   api("auth/me").then(user=>{
-    admin = user.role==="hr_admin";
-    get("identity").hidden = admin || portal.dataset.demo!=="true";
-    get("demo").value = get("demo").dataset.previous = user.emp_code || "";
-    if (admin) {
-      portal.classList.add("active");
-      get("login").hidden=true;
-      get("console").hidden=get("out").hidden=get("bell").hidden=false;
-      schedule(true);
-      if (sessionStorage.getItem("reckon.openHR")) {
-        sessionStorage.removeItem("reckon.openHR");
-        get("open").click();
-      }
-    }
+    if (user.role === "hr_admin" && !admin) return start();
   }).catch(showError);
 })();

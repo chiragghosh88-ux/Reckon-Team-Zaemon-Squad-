@@ -5,7 +5,7 @@ from io import StringIO
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -36,7 +36,7 @@ def notifications(unread_only: bool = False, after_id: int = Query(0, ge=0), lim
 
 
 @router.get("/notifications/summary")
-def summary():
+def summary(request: Request):
     with database() as db:
         row = db.execute("""SELECT COUNT(*) FILTER(WHERE severity='CRITICAL' AND review_status='OPEN'),
             COUNT(*) FILTER(WHERE severity='HIGH' AND review_status='OPEN'),
@@ -46,7 +46,8 @@ def summary():
             MAX(CASE severity WHEN 'CRITICAL' THEN 4 WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END) AS tier
             FROM policy_audit_logs WHERE severity!='NONE' AND emp_code!='ANON'
             GROUP BY emp_code,employee_name,department ORDER BY flag_count DESC,tier DESC LIMIT 10""")
-        return dict(unread_count=unread(db), critical_open_count=row[0], high_open_count=row[1],
+        return dict(temporary_storage=getattr(request.app.state, "temporary_storage", False),
+                    unread_count=unread(db), critical_open_count=row[0], high_open_count=row[1],
                     flagged_today=row[2], top_employees=[dict(employee_name=r[0], emp_code=r[1], department=r[2],
                     flag_count=r[3], max_severity=LEVELS[r[4]]) for r in top])
 

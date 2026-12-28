@@ -45,3 +45,4 @@
  border-radius:8px;box-shadow:0 5px 28px #0002;font-size:13px;pointer-events:none}
 @media(prefers-reduced-motion:no-preference){#hr-toast{animation:hr-slide .2s ease-out}@keyframes hr-slide{from{opacity:0;transform:translateX(30px)}}}
 @media(max-width:740px){#hr-kpis{grid-template-columns:1fr 1fr}#hr-filters>*{flex:1 1 120px}.hr-panel header{gap:4px;padding:10px}.hr-panel h2{font-size:15px}}
+#hr-open {text-decoration:none;display:inline-flex;align-items:center;justify-content:center}

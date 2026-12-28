@@ -1,0 +1,62 @@
+:root {
+  --bg:#f8fafc; --surface:white; --border:#e2e8f0; --text:#0f172a;
+  --text-secondary:#475569; --text-muted:#64748b; --emerald:#047857; --emerald-bg:#ecfdf5;
+  font:14px/1.5 Inter,system-ui,sans-serif;
+}
+:root[data-theme=dark]{--bg:#0b0f19;--surface:#111827;--border:#293548;--text:#f1f5f9;--text-secondary:#cbd5e1;--text-muted:#a6b6c9;--emerald:#6ee7b7;--emerald-bg:#063a32}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;color:var(--text);background:var(--bg)}
+nav,.brand,.btn,.intro{display:flex;align-items:center;gap:10px}
+nav{background:var(--surface);border-bottom:1px solid var(--border);padding:15px clamp(14px,4vw,66px);flex-wrap:wrap}
+.brand{margin-right:auto;font-size:16px;font-weight:730;letter-spacing:-.03em}
+.brand span{font-size:13px;font-weight:500;letter-spacing:0;color:var(--text-muted);padding-left:12px;border-left:1px solid var(--border)}
+a{color:var(--emerald);text-decoration:none;font-size:13px;font-weight:550}
+a:hover{text-decoration:underline}
+.btn{padding:8px 12px;justify-content:center;cursor:pointer;font:inherit;font-weight:550;font-size:13px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:7px}
+.btn:hover{background:var(--bg);border-color:var(--text-muted)}
+.btn:disabled{opacity:.5;cursor:default}
+#theme-toggle{width:36px;height:36px}
+#hr-portal{margin:clamp(28px,12vh,144px) auto 48px;width:min(432px,calc(100% - 28px));max-height:none;box-shadow:0 10px 36px #0f172a0b}
+#hr-login{padding:clamp(20px,4vw,38px);gap:19px}
+#hr-login label{gap:7px;font-weight:550}
+#hr-login input,#hr-login button{width:100%;font-size:15px;padding:12px;font-weight:450}
+#hr-login button{font-weight:650}
+#hr-login small{text-align:center;color:var(--text-muted);font-size:12px}
+.lock{background:var(--emerald-bg);color:var(--emerald);width:48px;height:48px;display:grid;place-items:center;border-radius:14px}
+h1{margin:0;letter-spacing:-.045em;font-size:clamp(24px,3vw,30px);line-height:1.18}
+#hr-login p{margin:-10px 0 6px;font-size:14px}
+#hr-portal.active{margin:32px auto;width:min(1420px,95%);border:none;box-shadow:none;border-radius:0;overflow:visible}
+.intro{justify-content:space-between;flex-wrap:wrap;margin-bottom:18px}
+p.eyebrow{color:var(--emerald);letter-spacing:.12em;font-size:11px;font-weight:700}
+#hr-live{font-size:12px;color:var(--text-muted)}
+#hr-live.connected{color:var(--emerald)}
+#hr-storage{background:#fffbeb;color:#92400e;padding:10px 14px;border-radius:8px}
+#hr-kpis{padding:0;margin:18px 0 24px}
+#hr-kpis div{padding:16px}
+#hr-kpis strong{font-size:21px;margin-top:6px}
+#hr-kpis .attention {color:#dc2626}
+#hr-portal .audit-title{padding:18px 16px 8px;border-radius:12px 12px 0 0}
+#hr-portal :is(.audit-title,#hr-filters,.hr-scroll,footer){background:var(--surface);border:1px solid var(--border)}
+#hr-portal :is(.audit-title,#hr-filters){border-bottom:none}
+#hr-portal #hr-filters,#hr-portal footer{border-top:none}
+#hr-portal footer{border-radius:0 0 12px 12px}
+.hr-scroll{max-height:62vh}
+#hr-filters input:not([type=date]){flex-grow:1}
+#hr-portal tbody tr:hover{background:var(--bg)}
+#hr-portal table td:nth-child(4){min-width:160px}
+#hr-toast{width:min(410px,92vw);background:#b91c1c;color:white;box-shadow:0 12px 40px #450a0a35;border:1px solid #dc2626;pointer-events:auto;cursor:pointer;font-weight:550;overflow-wrap:anywhere}
+#hr-toast strong{font-family:inherit;font-size:14px;display:block;margin-bottom:5px}
+#hr-side .hr-unread{background:var(--emerald-bg)}
+#hr-side .hr-unread:has(.CRITICAL,.HIGH){border-color:#dc2626}
+@media(max-width:600px){
+  nav{gap:7px}
+  .brand{font-size:14px}
+  nav a{font-size:12px}
+  #hr-portal.active{margin:20px auto}
+  #hr-kpis div{padding:10px}
+  #hr-kpis strong{font-size:16px}
+  #hr-filters input:not([type=date]){width:100%}
+  #hr-filters label{min-width:0}
+  #hr-filters input[type=date]{width:100%}
+}

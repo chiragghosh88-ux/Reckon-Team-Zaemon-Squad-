@@ -48,7 +48,7 @@ const employeeSession = openEmployeeSession();
 
 async function employeeRequest(url, payload) {
   const {session_id, token} = await employeeSession;
-  const headers = {"X-Session-ID": session_id, "X-Session-Token": token};
+  const headers = {"X-Reckon-View":"employee", "X-Session-ID": session_id, "X-Session-Token": token};
   const options = {headers, cache: "no-store", credentials: "same-origin", redirect: "error"};
   if (payload !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -57,3 +57,45 @@ async function employeeRequest(url, payload) {
   }
   return fetch(url, options);
 }
+
+// Employee sign-in never writes or clears the HR portal cookie.
+(() => {
+  const group = document.getElementById("hr-identity");
+  const select = document.getElementById("hr-demo");
+  if (group.dataset.demo !== "true") return;
+  const headers = {"X-Reckon-View":"employee","Content-Type":"application/json"};
+  function resetTab() {
+    sessionStorage.removeItem("reckon.employee.v1");
+    location.reload();
+  }
+  window.addEventListener("storage", e => {
+    if (e.key === "reckon.employeeChanged") resetTab();
+  });
+  function error() {
+    const banner = document.getElementById("error-banner");
+    banner.textContent = "Employee sign-in failed. Refresh and try again.";
+    banner.style.display = "block";
+  }
+  fetch("/api/auth/me",{headers,cache:"no-store"}).then(r=>{
+    if (!r.ok) throw Error();
+    return r.json();
+  }).then(user=>{
+    select.value = select.dataset.previous = user.emp_code || "";
+    group.hidden = false;
+  }).catch(error);
+  select.onchange = async () => {
+    const emp_code = select.value;
+    select.disabled = true;
+    try {
+      const path = emp_code ? "demo-employee" : "logout";
+      const result = await fetch("/api/auth/"+path,{method:"POST",headers,body:JSON.stringify({emp_code})});
+      if (!result.ok) throw Error();
+      localStorage.setItem("reckon.employeeChanged",String(Date.now()));
+      resetTab();
+    } catch {
+      select.value = select.dataset.previous;
+      select.disabled = false;
+      error();
+    }
+  };
+})();

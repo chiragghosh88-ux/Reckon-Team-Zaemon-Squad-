@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>HR Portal · RECKON</title>
+  <script src="/static/theme.js"></script>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <link rel="stylesheet" href="/static/hr.css">
+  <link rel="stylesheet" href="/static/portal.css">
+  <script defer src="/static/hr.js"></script>
+</head>
+<body>
+  <nav>
+    <div class="brand"><svg width="29" height="29" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#047857"/>
+      <path d="M9 24V8h9a5 5 0 0 1 0 10H9m8 0 6 6" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+    </svg>RECKON <span>HR Portal</span></div>
+    <a href="/" target="_blank" rel="noopener">Employee chat ↗</a>
+    <button type="button" id="theme-toggle" class="btn" aria-label="Switch color theme">
+          <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+          <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        </button>
+    <button class="btn" id="hr-bell" hidden>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0"/>
+      </svg> Notifications <span id="hr-badge" hidden></span>
+    </button>
+    <button class="btn" id="hr-out" hidden>Sign out</button>
+  </nav>
+  <main class="hr-panel" id="hr-portal">
+    <div id="hr-error" role="alert"></div>
+    <form id="hr-login" method="post" action="/api/auth/hr/login">
+      <div class="lock" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7">
+        <rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>
+      </svg></div>
+      <h1>Sign in to HR</h1>
+      <p>Review reimbursement alerts and audit history.</p>
+      <label>Work email<input name="email" type="email" placeholder="you@company.com" required autocomplete="username"></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="btn hr-primary" type="submit">Sign in</button>
+      <small>Access restricted to HR administrators</small>
+    </form>
+    <section id="hr-console" hidden>
+      <div class="intro"><div><p class="eyebrow">HR COMPLIANCE</p><h1>Reimbursement alerts</h1></div>
+      <span id="hr-live" role="status">Connecting…</span></div>
+      <p id="hr-storage" hidden>Temporary storage · Alerts may disappear or differ across servers. Connect shared storage before a live demo.</p>
+      <div id="hr-kpis"></div>
+      <h2 class="audit-title">Audit log</h2>
+      <form id="hr-filters">
+        <input name="q" type="search" placeholder="Search queries" aria-label="Search queries">
+        <select name="severity" aria-label="Severity"><option value="">All severities</option><option>NONE</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select>
+        <select name="status" aria-label="Review status"><option value="">All statuses</option><option>OPEN</option><option>UNDER_REVIEW</option><option>ESCALATED</option><option>CLEARED</option></select>
+        <input name="employee" placeholder="Employee / ID" aria-label="Employee">
+        <label>From<input name="from_date" type="date"></label><label>To<input name="to_date" type="date"></label>
+        <button class="btn hr-primary">Apply</button><button class="btn" type="button" id="hr-export">Export CSV</button>
+      </form>
+      <div class="hr-scroll"><table><thead><tr><th>Timestamp</th><th>Employee</th><th>Department</th><th>Query</th><th>Risk</th><th>Categories</th><th>Status</th><th>Trace</th></tr></thead>
+        <tbody id="hr-rows"></tbody></table></div>
+      <footer><span id="hr-page"></span><button class="btn" id="hr-prev">Previous</button><button class="btn" id="hr-next">Next</button></footer>
+    </section>
+
+  </main>
+  <dialog class="hr-panel" id="hr-side" aria-label="HR details"></dialog>
+  <div id="hr-toast" role="alert" hidden></div>
+</body>
+</html>
