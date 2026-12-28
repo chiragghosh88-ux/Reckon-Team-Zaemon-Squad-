@@ -8,10 +8,10 @@ from html import escape
 from collections import Counter
 import json
 if __package__:
-    from . import policy_store, finops, itinerary, regional
+    from . import policy_store, finops, itinerary, auth, hr, risk_monitor, regional
     from .retrieval import close_policy_reader
 else:
-    import policy_store, finops, itinerary, regional
+    import policy_store, finops, itinerary, auth, hr, risk_monitor, regional
     from retrieval import close_policy_reader
 import logging
 import subprocess
@@ -77,6 +77,19 @@ STAGE_KEYS = (
 
 _kb_lock = threading.Lock()
 _kb_ready = None
+_compliance_ready = None
+_compliance_lock = threading.Lock()
+
+
+def _ensure_compliance():
+    """Also cover ASGI hosts that omit lifespan events. Shared restores bootstrap separately."""
+    global _compliance_ready
+    if _compliance_ready == DB_PATH and DB_PATH.exists():
+        return
+    with _compliance_lock:
+        if _compliance_ready != DB_PATH or not DB_PATH.exists():
+            auth.bootstrap(DB_PATH)
+            _compliance_ready = DB_PATH
 
 
 def _kb_stamp():
@@ -110,6 +123,7 @@ async def lifespan(application: FastAPI):
         # Restore the current shared policy before the first ingestion.
         yield
         return
+    _ensure_compliance()
     try:
         _ensure_kb_ready()
     except RuntimeError as exc:
@@ -118,11 +132,16 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="RECKON · Cost-Efficient HR Assistant", lifespan=lifespan)
+app.include_router(auth.router)
+app.include_router(hr.router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.middleware("http")
 async def private_api_responses(request: Request, call_next):
+    if (request.url.path.startswith(("/api/chat", "/api/auth/", "/api/hr/"))
+            and not getattr(app.state, "shared_storage", False) and _compliance_ready != DB_PATH):
+        await run_in_threadpool(_ensure_compliance)
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "private, no-store"
@@ -246,6 +265,7 @@ def serve_index() -> Response:
         marker = '<div class="app-shell">'
         html = html.replace(marker, marker + notice)
         html = html.replace("Live Dual Race", "Demo Dual Race").replace("live accuracy", "sample accuracy")
+    html = html.replace("{{DEMO_ENABLED}}", str(auth.demos_enabled()).lower())
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
@@ -256,7 +276,7 @@ def favicon() -> Response:
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest, request: Request, response: Response) -> dict[str, Any]:
+def chat(req: ChatRequest, request: Request, response: Response, user=Depends(auth.get_optional_user)) -> dict[str, Any]:
     """Answer an HR reimbursement query in single mode ('optimized' or 'baseline')."""
     clean_query = req.query.strip()
     if not clean_query:
@@ -274,19 +294,25 @@ def chat(req: ChatRequest, request: Request, response: Response) -> dict[str, An
             mode=req.mode, events=events, document_available=POLICIES_PATH.exists(), legs=[x.model_dump() for x in req.legs] if req.legs else None,
         )
     except Exception as exc:  # noqa: BLE001
+        risk_monitor.evaluate_and_record(DB_PATH, user, sid, "/api/chat", req.query, {})
         _raise_http_for_engine_error(exc, events)
         raise
 
+    risk_monitor.evaluate_and_record(DB_PATH, user, sid, "/api/chat", req.query, result)
     return _format_chat_response(result)
 
 
 @app.post("/api/chat/dual")
-async def chat_dual(req: DualChatRequest, request: Request, response: Response) -> dict[str, Any]:
+async def chat_dual(req: DualChatRequest, request: Request, response: Response, user=Depends(auth.get_optional_user)) -> dict[str, Any]:
     """Run both Baseline and RECKON Optimized concurrently on the exact same query."""
     clean_query = req.query.strip()
     if not clean_query:
         raise HTTPException(status_code=400, detail="Query must not be empty.")
     sid = require_employee(request, response, session_id_for(request, req.session_id), DB_PATH)
+
+    async def audit(dual):
+        await run_in_threadpool(risk_monitor.evaluate_and_record, DB_PATH, user, sid,
+                                "/api/chat/dual", req.query, dual.get("optimized", {}))
 
     try:
         if not quick_reply(clean_query):
@@ -296,17 +322,19 @@ async def chat_dual(req: DualChatRequest, request: Request, response: Response) 
                     legs=[x.model_dump() for x in req.legs] if req.legs else None)
         # Snapshot storage must commit both rows before returning HTTP success.
         if req.stream and not getattr(app.state, "shared_storage", False):
-            return StreamingResponse(_stream_dual(args), media_type="application/x-ndjson",
+            return StreamingResponse(_stream_dual(args, audit), media_type="application/x-ndjson",
                                      headers={**dict(response.headers), "X-Accel-Buffering": "no"})
         dual = await run_dual_chat(**args)
     except Exception as exc:  # noqa: BLE001
+        await audit({})
         _raise_http_for_engine_error(exc)
         raise
 
+    await audit(dual)
     return _dual_response(dual, dashboard=req.stream)
 
 
-async def _stream_dual(args):
+async def _stream_dual(args, audit):
     """Emit the first completed arm immediately, then the same final JSON as non-streaming."""
     first = asyncio.get_running_loop().create_future()
 
@@ -314,7 +342,15 @@ async def _stream_dual(args):
         if not first.done():
             first.set_result(arm)
 
-    task = asyncio.create_task(run_dual_chat(**args, on_first=publish))
+    async def monitored():
+        result = {}
+        try:
+            result = await run_dual_chat(**args, on_first=publish)
+            return result
+        finally:
+            await audit(result)
+
+    task = asyncio.create_task(monitored())
     try:
         await asyncio.wait((first, task), return_when=asyncio.FIRST_COMPLETED)
         if first.done() and not task.done():

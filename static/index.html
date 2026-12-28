@@ -771,7 +771,7 @@
       .header .divider-v { display: none; }
       .header .segmented { grid-row: 2; grid-column: 1/-1; }
       .header .seg-btn { flex: 1; padding-block: 7px; }
-      .header .upload-trigger { grid-row: 1; grid-column: 2; }
+      .header #hr-open { grid-row: 1; grid-column: 2; }
       .header #btn-clear-chat { justify-self: start; }
       .wordmark-sub { display: inline; }
       .composer { padding: 10px 12px; }
@@ -828,6 +828,7 @@
       border-bottom-color: var(--border);
     }
   </style>
+  <link rel="stylesheet" href="/static/hr.css">
 </head>
 <body>
   <div class="app-shell">
@@ -848,10 +849,7 @@
           <button id="mode-baseline" class="seg-btn" type="button">Baseline</button>
         </div>
         <div class="divider-v"></div>
-        <button type="button" class="btn upload-trigger" id="btn-upload" aria-haspopup="dialog" aria-controls="policy-dialog">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-          Upload policies
-        </button>
+        <button type="button" class="btn" id="hr-open" aria-haspopup="dialog">HR Portal <span id="hr-badge" hidden></span></button>
         <button type="button" id="btn-pricing" class="btn" aria-haspopup="dialog" aria-controls="pricing">Pricing &amp; Business Model</button>
         <button id="btn-clear-chat" class="btn" type="button">Clear Chat</button>
         <button id="btn-reset-mine" class="btn btn-danger" type="button">Reset My Data</button>
@@ -867,6 +865,14 @@
           <span id="header-cache-pill" class="tag emerald num">Cache Hit Rate: 0.0%</span>
         </div>
 
+        <div class="hr-identity" id="hr-identity" hidden>
+          <label>Employee <select id="hr-demo" aria-label="Demo employee">
+            <option value="">Anonymous Employee</option>
+            <option value="EMP-1042">Ananya Sharma · EMP-1042</option>
+            <option value="EMP-1088">Rohan Verma · EMP-1088</option>
+            <option value="EMP-1104">Priya Nair · EMP-1104</option>
+          </select></label>
+        </div>
         <div class="meta-strip">
           <span class="section-label" style="margin-right:2px;">State</span>
           <span class="tag">active_topic: <strong id="slot-topic">—</strong></span>
@@ -887,6 +893,7 @@
           </div>
         </div>
 
+        <small class="hr-caption">Policy queries may be logged for compliance review.</small>
         <form id="chat-form" class="composer">
           <input id="query-input" type="text" aria-label="Reimbursement question" placeholder="Ask about reimbursements…" autocomplete="off" autofocus />
           <button id="btn-send" class="btn btn-send" type="submit">Send</button>
@@ -1051,59 +1058,38 @@
     </form>
   </dialog>
 
-  <dialog id="policy-dialog" aria-labelledby="policy-title" aria-describedby="policy-intro">
-    <form id="policy-form" autocomplete="off">
-      <header class="policy-heading">
-        <span class="policy-icon">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6M8 13h8M8 17h5"/></svg>
-        </span>
-        <div>
-          <div class="section-label">Admin access</div>
-          <h2 id="policy-title">Upload policies</h2>
-        </div>
-        <button type="button" id="policy-close" class="btn icon-close" aria-label="Close policy uploader">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-        </button>
-      </header>
-      <div class="policy-body">
-        <p id="policy-intro">This replaces the policy document for everyone. Include every section you want to keep.</p>
-        <fieldset id="policy-fields">
-          <div class="segmented" role="group" aria-label="Policy source">
-            <button type="button" id="policy-from-file" class="seg-btn active" aria-pressed="true">Upload file</button>
-            <button type="button" id="policy-from-text" class="seg-btn" aria-pressed="false">Paste Markdown</button>
-          </div>
-          <div id="policy-file-area">
-            <input type="file" id="policy-file" accept=".pdf,application/pdf,.md,.markdown,text/markdown" hidden />
-            <button type="button" id="policy-drop" aria-controls="policy-file">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-              <strong id="policy-filename">Choose PDF or Markdown</strong>
-              <span id="policy-hint">Drop a text PDF (2 MB max) or a .md file</span>
-            </button>
-          </div>
-          <textarea id="policy-text" hidden rows="6" aria-label="Policy Markdown"
-            placeholder="## Domestic Travel &amp; Stay&#10;Enter the complete policy here…" spellcheck="false"></textarea>
-          <p class="field-hint" id="policy-sections">Start each section with a ## heading.</p>
-          <label for="policy-key">Admin API key</label>
-          <input type="password" id="policy-key" required placeholder="Enter your admin key"
-            autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="key-hint" />
-          <p id="key-hint" class="field-hint">Cleared after each request. PDF preview requires confirmation before replacement.</p>
-        </fieldset>
-        <div id="policy-status" role="status" aria-live="polite" aria-atomic="true"></div>
-        <dl id="policy-stats" hidden>
-          <div><dt>Indexed</dt><dd id="policy-embedded"></dd></div>
-          <div><dt>Unchanged</dt><dd id="policy-skipped"></dd></div>
-          <div><dt>Removed</dt><dd id="policy-deleted"></dd></div>
-          <div><dt>Cache cleared</dt><dd id="policy-evicted"></dd></div>
-        </dl>
-      </div>
-      <footer class="policy-footer">
-        <button class="btn" id="policy-cancel" type="button">Cancel</button>
-        <button class="btn btn-send" id="policy-submit" type="submit">Replace policies</button>
-      </footer>
+  <dialog id="hr-portal" class="hr-panel" data-demo="{{DEMO_ENABLED}}" aria-labelledby="hr-title">
+    <header><h2 id="hr-title">HR Portal</h2>
+      <button class="btn" id="hr-bell" hidden>Notifications</button>
+      <button class="btn" id="hr-out" hidden>Log out</button>
+      <button class="btn" data-close aria-label="Close HR Portal">✕</button>
+    </header>
+    <div id="hr-error" role="alert"></div>
+    <form id="hr-login">
+      <p>Sign in to review compliance alerts and audit traces.</p>
+      <label>Work email<input name="email" type="email" required autocomplete="username"></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="btn hr-primary">Sign in</button>
     </form>
+    <section id="hr-console" hidden>
+      <div id="hr-kpis"></div>
+      <form id="hr-filters">
+        <input name="q" type="search" placeholder="Search queries" aria-label="Search queries">
+        <select name="severity" aria-label="Severity"><option value="">All severities</option><option>NONE</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select>
+        <select name="status" aria-label="Review status"><option value="">All statuses</option><option>OPEN</option><option>UNDER_REVIEW</option><option>ESCALATED</option><option>CLEARED</option></select>
+        <input name="employee" placeholder="Employee / ID" aria-label="Employee">
+        <label>From<input name="from_date" type="date"></label><label>To<input name="to_date" type="date"></label>
+        <button class="btn hr-primary">Apply</button><button class="btn" type="button" id="hr-export">Export CSV</button>
+      </form>
+      <div class="hr-scroll"><table><thead><tr><th>Timestamp</th><th>Employee</th><th>Department</th><th>Query</th><th>Risk</th><th>Categories</th><th>Status</th><th>Trace</th></tr></thead>
+        <tbody id="hr-rows"></tbody></table></div>
+      <footer><span id="hr-page"></span><button class="btn" id="hr-prev">Previous</button><button class="btn" id="hr-next">Next</button></footer>
+    </section>
   </dialog>
+  <dialog class="hr-panel" id="hr-side" aria-label="HR details"></dialog>
+  <div role="status" id="hr-toast" hidden></div>
   <script src="/static/session.js"></script>
-  <script src="/static/policies.js"></script>
+  <script defer src="/static/hr.js"></script>
   <script src="/static/performance.js"></script>
   <script>
     let currentMode = "dual";
@@ -1684,7 +1670,7 @@
     }
 
     function setControlsDisabled(disabled) {
-      el("btn-upload").disabled = disabled;
+      el("hr-demo").disabled = disabled;
       el("btn-send").disabled = disabled;
       el("btn-send").textContent = disabled ? "Running…" : "Send";
       el("btn-clear-chat").disabled = disabled;

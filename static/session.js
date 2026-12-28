@@ -49,7 +49,7 @@ const employeeSession = openEmployeeSession();
 async function employeeRequest(url, payload) {
   const {session_id, token} = await employeeSession;
   const headers = {"X-Session-ID": session_id, "X-Session-Token": token};
-  const options = {headers, cache: "no-store", credentials: "omit", redirect: "error"};
+  const options = {headers, cache: "no-store", credentials: "same-origin", redirect: "error"};
   if (payload !== undefined) {
     headers["Content-Type"] = "application/json";
     options.method = "POST";

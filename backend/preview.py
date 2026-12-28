@@ -61,6 +61,7 @@ class PreviewStore:
         else:
             main.POLICIES_PATH.write_bytes(self.seed)
         main.ensure_engine_tables(db)
+        main.auth.bootstrap(db)
 
     def snapshot(self):
         with tempfile.TemporaryDirectory(dir=main.DB_PATH.parent) as folder:
@@ -80,7 +81,8 @@ class PreviewStore:
                 rev, snapshot = await self.command("HMGET", self.key, "rev", "snapshot")
                 await run_in_threadpool(self.restore, snapshot)
                 response = await call_next(request)
-                if response.status_code < 400 and path != "/api/policies/pdf-preview":
+                read_only = request.method == "GET" and path.startswith(("/api/hr/", "/api/auth/"))
+                if not read_only and response.status_code < 400 and path != "/api/policies/pdf-preview":
                     data = await run_in_threadpool(self.snapshot)
                     if not await self.command("EVAL", CAS, 1, self.key, rev or "0", data):
                         return JSONResponse({"detail": "Concurrent update. Please retry."}, 409)
